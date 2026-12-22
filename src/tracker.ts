@@ -9,6 +9,7 @@ export type Status =
   | { kind: 'unsure'; options: Move[] }      // a few moves fit, someone has to pick
   | { kind: 'promotion'; options: Move[] }   // pawn reached the last rank, piece unknown
   | { kind: 'move'; move: Move }             // just detected
+  | { kind: 'different'; move: Move }        // not the move that was asked for; not played
   | { kind: 'takeback'; move: Move };        // pieces were put back where they came from
 
 /** The board must hold still this long before it is read. */
@@ -50,8 +51,10 @@ export class Tracker {
    */
   private bumped: Patch | null = null;
   private puzzled = false;
-  /** What the board showed when undo was pressed, until the pieces are back. */
-  private undone: Patch | null = null;
+  /** What the board showed before each move that was undone, until the pieces are back. */
+  private undone: Patch[] = [];
+  /** The move the player was asked to make for the computer, if any. */
+  private expected: Move | null = null;
   /** Best explanations of the last change seen, for manual correction. */
   lastOptions: Move[] = [];
 
@@ -66,14 +69,15 @@ export class Tracker {
     this.views = [];
     this.previous = this.settled = this.still = null;
     this.puzzled = false;
-    this.undone = this.bumped = null;
+    this.undone = [];
+    this.bumped = null;
   }
 
   /** Where the board is in the picture; follows small bumps of the phone. */
   get mapping(): Homography { return this.h; }
 
   /** True after an undo, until the pieces have been put back. */
-  get waiting(): boolean { return this.undone !== null; }
+  get waiting(): boolean { return this.undone.length > 0; }
 
   push(frame: Frame, now: number): Status {
     const view = warp(frame, this.h);
@@ -98,8 +102,8 @@ export class Tracker {
 
   private read(view: Patch, now: number): Status {
     if (!this.views.length) {
-      if (this.undone && total(changeMap(this.undone, view)) < 0.5) return { kind: 'ready' };
-      this.undone = null;
+      if (this.undone.some(u => total(changeMap(u, view)) < 0.5)) return { kind: 'ready' };
+      this.undone = [];
       this.views.push(view.slice());
       return { kind: 'ready' };
     }
@@ -110,12 +114,13 @@ export class Tracker {
       // Follow slow daylight changes.
       for (let i = 0; i < view.length; i++) reference[i] += (view[i] - reference[i]) * 0.05;
       this.verdict.key = '';
-      this.undone = null;
+      this.undone = [];
       return { kind: 'ready' };
     }
-    // After an undo the move is still on the board; don't read it again. Going by
-    // the picture, not by motion, because tapping "undo" shakes the phone.
-    if (this.undone && total(changeMap(this.undone, view)) < amount * 0.25) return { kind: 'ready' };
+    // After an undo the moves are still on the board, or only some are back; don't
+    // read them again. Going by the picture, not by motion, because tapping "undo"
+    // shakes the phone.
+    if (this.undone.some(u => total(changeMap(u, view)) < amount * 0.4)) return { kind: 'ready' };
 
     let ranked = rankMoves(this.chess, change, this.masks);
     if (this.bumped && !(ranked[0]?.score >= MIN_SCORE)) {
@@ -127,16 +132,30 @@ export class Tracker {
     if (this.isTakeback(view, change, best?.score ?? 0)) {
       if (!this.stableFor('takeback', now, CONFIRM_MS)) return { kind: 'moving' };
       const move = this.chess.undo()!;
+      this.expected = null;
       this.views.splice(-2, 2, view.slice());
       this.bumped = null;
       this.verdict.key = '';
       return { kind: 'takeback', move };
     }
-    if (!best || best.score < MIN_SCORE) {
-      if (this.undone && amount < 0.6 * total(changeMap(this.undone, view))) {
+    if (this.expected) {
+      const { from, to } = this.expected;
+      const score = ranked.find(c => c.move.from === from && c.move.to === to)?.score ?? 0;
+      // Knowing what to look for, weaker evidence will do.
+      if (score >= MIN_SCORE * 0.7 && score >= best.score * 0.8) {
+        if (!this.stableFor('expected', now, CONFIRM_MS)) return { kind: 'moving' };
+        return { kind: 'move', move: this.play(this.expected) };
+      }
+      if (best && best.score >= MIN_SCORE && !(second && best.score < second.score * MIN_LEAD)) {
+        if (!this.stableFor('different', now, CONFIRM_MS)) return { kind: 'moving' };
+        return { kind: 'different', move: best.move };
+      }
+    }
+    if (!best || best.score < MIN_SCORE || this.expected) {
+      if (this.undone.length && amount < 0.6 * total(changeMap(this.undone[0], view))) {
         // The pieces are back after an undo, though never on the exact same spot.
         this.views[this.views.length - 1] = view.slice();
-        this.undone = null;
+        this.undone = [];
         return { kind: 'ready' };
       }
       this.verdict.key = '';
@@ -184,12 +203,21 @@ export class Tracker {
     return now - this.verdict.since >= ms;
   }
 
+  /** Only accept this move next; anything else is reported, not played. */
+  expect(move: Move | null): void {
+    this.expected = move;
+    this.verdict.key = '';
+  }
+
   /** Plays a move the board already shows, detected or picked by the player. */
   play(move: { from: string; to: string; promotion?: PieceSymbol }): Move {
-    const played = this.chess.move(move);
+    const { from, to, promotion } = move;
+    const played = this.chess.move({ from, to, promotion });
+    this.expected = null;
     if (this.still) this.views.push(this.still.slice());
     if (this.views.length > MAX_VIEWS) this.views.shift();
-    this.undone = this.bumped = null;
+    this.undone = [];
+    this.bumped = null;
     this.puzzled = false;
     this.verdict.key = '';
     return played;
@@ -198,6 +226,7 @@ export class Tracker {
   /** Replaces the last detected move; the pieces on the board stay where they are. */
   correct(move: { from: string; to: string; promotion?: PieceSymbol }): Move {
     this.chess.undo();
+    this.expected = null;
     return this.chess.move(move);
   }
 
@@ -206,7 +235,9 @@ export class Tracker {
     const move = this.chess.undo();
     if (!move) return null;
     // After a recalibration there is no older view: the board is relearned once it changes.
-    this.undone = this.views.pop() ?? null;
+    const view = this.views.pop();
+    if (view) this.undone.push(view);
+    this.expected = null;
     this.verdict.key = '';
     this.bumped = null;
     this.puzzled = false;

@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path fill='%2317392a' d='M0 0h8v8H0z'/><path fill='%23e9f0dc' d='M0 0h4v4H0zM4 4h4v4H4z'/></svg>">
   <link rel="stylesheet" href="/src/style.css">
 </head>
-<body data-step="intro">
+<body data-step="intro" data-setup>
   <main>
     <section id="stage" aria-label="Camera view">
       <video id="video" playsinline muted autoplay></video>
@@ -19,8 +19,25 @@
     <section id="panel">
       <p id="status" role="status">Set up the pieces for a new game and put your phone on a stand, looking down at the board.</p>
       <p id="move" aria-live="assertive"></p>
+      <blockquote id="say" aria-live="polite"></blockquote>
+      <p id="notice" role="alert"></p>
 
       <div id="choices" class="row"></div>
+
+      <form id="setup">
+        <fieldset>
+          <legend>You play</legend>
+          <label><input type="radio" name="side" value="w"><span>White</span></label>
+          <label><input type="radio" name="side" value="b"><span>Black</span></label>
+          <label><input type="radio" name="side" value="none"><span>Two people</span></label>
+        </fieldset>
+        <fieldset id="levels">
+          <legend>Level</legend>
+          <label><input type="radio" name="level" value="easy"><span>Easy</span></label>
+          <label><input type="radio" name="level" value="medium"><span>Medium</span></label>
+          <label><input type="radio" name="level" value="hard"><span>Hard</span></label>
+        </fieldset>
+      </form>
 
       <div class="row" data-for="intro">
         <button id="start" class="main">Open camera</button>
@@ -53,6 +70,16 @@
         <div id="board" role="img" aria-label="Current position"></div>
         <ol id="moves"></ol>
       </div>
+
+      <details id="talk">
+        <summary>Claude’s comments: <span id="talk-state">off</span></summary>
+        <p>With a Claude API key, Claude chooses its own moves and talks about the game. Without one, the chess engine plays and stays quiet.</p>
+        <label>API key
+          <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…">
+        </label>
+        <p>Get one at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">platform.claude.com</a>. Each move costs a little, so set a spending limit there. The key is kept on this phone and sent only to Anthropic.</p>
+        <button id="forget" type="button">Forget key</button>
+      </details>
     </section>
   </main>
   <script type="module" src="/src/main.ts"></script>

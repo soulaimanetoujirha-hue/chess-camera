@@ -2,6 +2,9 @@ import { Chess, type Move, type PieceSymbol } from 'chess.js';
 import { homography, orderCorners, project, rotateCorners, type Corners, type Point } from './geometry';
 import { orient } from './vision';
 import { Tracker, type Status } from './tracker';
+import { askClaude, ClaudeError, toSan } from './claude';
+import { Engine, workerPort } from './engine';
+import { judge, LEVELS, shortlist, type Level } from './opponent';
 
 type Step = 'intro' | 'corners' | 'check' | 'play';
 
@@ -26,13 +29,48 @@ let step: Step = 'intro';
 let taps: Point[] = [];
 let corners: Corners | null = null;
 let tracker: Tracker | null = null;
+let fresh = false; // setting up another game with the camera already in place
 let holdUntil = 0; // keep a one-off message readable for a moment
 let shown = ''; // what the choice buttons currently ask
+
+// ---------- settings ----------
+
+const settings = {
+  side: 'w' as 'w' | 'b' | 'none', // which pieces the person plays; none = two people
+  level: 'easy' as Level,
+  key: '',
+};
+const STORE = 'chess-camera';
+try { Object.assign(settings, JSON.parse(localStorage.getItem(STORE) ?? '{}')); } catch { /* start fresh */ }
+
+function save(): void {
+  try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch { /* private mode: just this visit */ }
+  $('talk-state').textContent = settings.key ? 'on' : 'off';
+  $<HTMLFieldSetElement>('levels').disabled = settings.side === 'none';
+}
+
+const setup = $<HTMLFormElement>('setup');
+(setup.elements.namedItem('side') as RadioNodeList).value = settings.side;
+(setup.elements.namedItem('level') as RadioNodeList).value = settings.level;
+setup.onchange = () => {
+  const data = new FormData(setup);
+  settings.side = data.get('side') as typeof settings.side;
+  settings.level = (data.get('level') as Level | null) ?? settings.level; // absent while disabled
+  save();
+};
+setup.onsubmit = e => e.preventDefault();
+const keyInput = $<HTMLInputElement>('key');
+keyInput.value = settings.key;
+keyInput.onchange = () => { settings.key = keyInput.value.trim(); rejectedKey = ''; notice(''); save(); };
+$('forget').onclick = () => { keyInput.value = ''; settings.key = ''; notice(''); save(); };
+
+function notice(text: string): void { $('notice').textContent = text; }
 
 function go(next: Step, message: string): void {
   step = next;
   document.body.dataset.step = next;
   document.body.toggleAttribute('data-playing', tracker !== null);
+  document.body.toggleAttribute('data-setup', next === 'intro' || (next === 'check' && fresh));
   statusLine.textContent = message;
   offer([]);
   $('fixer').hidden = true;
@@ -238,8 +276,22 @@ function draw(): void {
   }
   c.lineWidth = 2 * dpr;
   path([[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]]); c.stroke();
-  const last = lastMove();
+  const last = answer()?.move ?? lastMove();
   if (!last) return;
+  if (answer()) {
+    const mid = (sq: string) => at(sq.charCodeAt(0) - 96.5, 8.5 - Number(sq[1]));
+    const [x0, y0] = mid(last.from), [x1, y1] = mid(last.to);
+    const a = Math.atan2(y1 - y0, x1 - x0), head = 15 * dpr;
+    c.lineWidth = 6 * dpr;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.moveTo(x0, y0);
+    c.lineTo(x1, y1);
+    c.moveTo(x1 - head * Math.cos(a - 0.6), y1 - head * Math.sin(a - 0.6));
+    c.lineTo(x1, y1);
+    c.lineTo(x1 - head * Math.cos(a + 0.6), y1 - head * Math.sin(a + 0.6));
+    c.stroke();
+  }
   c.lineWidth = 3.5 * dpr;
   for (const sq of [last.from, last.to]) {
     const x = sq.charCodeAt(0) - 97, y = 8 - Number(sq[1]);
@@ -248,12 +300,108 @@ function draw(): void {
 }
 new ResizeObserver(draw).observe(video);
 
+// ---------- the computer's moves ----------
+
+interface Answer { move: Move; say: string }
+
+let engine: Engine | null = null;
+/** Chosen moves by position, so putting a piece back and forth doesn't change the plan. */
+let answers = new Map<string, Answer>();
+let thinking: { fen: string; abort: AbortController } | null = null;
+let said: string[] = [];
+let rejectedKey = ''; // don't keep knocking with a key that was turned down
+
+const versus = () => settings.side !== 'none';
+const computersTurn = () => !!tracker && versus() && !tracker.chess.isGameOver() && tracker.chess.turn() !== settings.side;
+/** The move the player should now make for the computer. */
+const answer = (): Answer | undefined => (computersTurn() ? answers.get(tracker!.chess.fen()) : undefined);
+
+/** Depth used to judge the player's moves and the balance, whatever the level. */
+const JUDGE_DEPTH = 12;
+
+/** Starts whatever thinking the current position needs, and drops the rest. */
+function think(): void {
+  const { chess } = tracker!;
+  const fen = chess.fen();
+  if (thinking && (thinking.fen !== fen || !computersTurn())) {
+    thinking.abort.abort();
+    thinking = null;
+  }
+  if (!versus() || chess.isGameOver()) return;
+  engine ??= new Engine(workerPort());
+  if (!computersTurn()) {
+    // Look at the position while the player thinks, to judge their move afterwards.
+    if (settings.key) engine.analyse(fen, JUDGE_DEPTH, 1).catch(() => {});
+    return;
+  }
+  const known = answers.get(fen);
+  if (known) return tracker!.expect(known.move);
+  if (thinking) return;
+  const abort = new AbortController();
+  thinking = { fen, abort };
+  choose(new Chess(fen), chess.pgn(), abort.signal).then(a => {
+    if (abort.signal.aborted) return;
+    thinking = null;
+    answers.set(fen, a);
+    if (a.say) said.push(a.say);
+    navigator.vibrate?.([40, 60, 40]);
+    refresh();
+  }).catch(() => {
+    if (abort.signal.aborted) return;
+    thinking = null;
+    engine = null; // start a new one next time
+    notice('The chess engine stopped. Tap Undo and play your move again, or reload the page.');
+  });
+}
+
+async function choose(position: Chess, pgn: string, signal: AbortSignal): Promise<Answer> {
+  const fen = position.fen();
+  const { depth, count } = LEVELS[settings.level];
+  const options = shortlist(await engine!.analyse(fen, depth, count), settings.level);
+  if (!options.length) throw new Error('No moves');
+  const first = options[0].moves[0];
+  const plain: Answer = { move: position.moves({ verbose: true }).find(m => m.lan === first)!, say: '' };
+  if (!settings.key || settings.key === rejectedKey || signal.aborted) return plain;
+
+  const chess = new Chess();
+  chess.loadPgn(pgn);
+  const last = chess.history({ verbose: true }).at(-1);
+  const before = last ? await engine!.analyse(last.before, JUDGE_DEPTH, 1) : [];
+  const after = await engine!.analyse(fen, JUDGE_DEPTH, 1);
+  if (signal.aborted) return plain;
+  try {
+    const reply = await askClaude(settings.key, {
+      chess, options, standing: after[0] ?? options[0], said,
+      lost: judge(before, after),
+      better: before.length ? toSan(last!.before, before[0].moves.slice(0, 1))[0] : undefined,
+    }, signal);
+    notice('');
+    return reply;
+  } catch (e) {
+    if (signal.aborted) return plain;
+    if (!(e instanceof ClaudeError)) console.error(e);
+    else if (e.keyProblem) rejectedKey = settings.key;
+    notice(`${e instanceof ClaudeError ? e.message : 'Claude couldn’t answer.'} The chess engine picked this move.`);
+    return plain;
+  }
+}
+
+/** Tells the player how to make the computer's move on the real board. */
+function instruct(m: Move): string {
+  const rank = m.from[1];
+  if (m.isKingsideCastle()) return `I castle: move my king to g${rank} first, then my rook from h${rank} to f${rank}.`;
+  if (m.isQueensideCastle()) return `I castle: move my king to c${rank} first, then my rook from a${rank} to d${rank}.`;
+  const taken = m.isEnPassant() ? `Take your pawn off ${m.to[0]}${rank}, then move` : m.captured ? `Take your ${NAMES[m.captured]} off ${m.to}, then move` : 'Move';
+  return `${taken} my ${NAMES[m.piece]} from ${m.from} to ${m.to}${m.promotion ? ` and swap it for a ${NAMES[m.promotion]}` : ''}.`;
+}
+
 // ---------- game ----------
 
 const lastMove = (): Move | undefined => tracker?.chess.history({ verbose: true }).at(-1);
 
 function describe(m: Move): string {
-  const side = m.color === 'w' ? 'White' : 'Black';
+  const side = !versus() ? (m.color === 'w' ? 'White' : 'Black') : m.color === settings.side ? 'Your' : 'My';
+  if (versus() && (m.isKingsideCastle() || m.isQueensideCastle())) return `${m.color === settings.side ? 'You' : 'I'} castled`;
   if (m.isKingsideCastle()) return `${side} castles kingside`;
   if (m.isQueensideCastle()) return `${side} castles queenside`;
   return `${side} ${NAMES[m.piece]} ${m.captured ? `takes ${NAMES[m.captured]} on` : 'to'} ${m.to}`
@@ -262,25 +410,42 @@ function describe(m: Move): string {
 
 function turnMessage(): string {
   const { chess } = tracker!;
-  if (chess.isCheckmate()) return `Checkmate. ${chess.turn() === 'w' ? 'Black' : 'White'} wins.`;
+  if (chess.isCheckmate()) {
+    if (versus()) return chess.turn() === settings.side ? 'Checkmate. I win this one. Good game!' : 'Checkmate. You win! Good game.';
+    return `Checkmate. ${chess.turn() === 'w' ? 'Black' : 'White'} wins.`;
+  }
   if (chess.isStalemate()) return 'Stalemate. It’s a draw.';
   if (chess.isDraw()) return 'It’s a draw.';
+  if (versus()) {
+    const mine = answer();
+    if (mine) return instruct(mine.move);
+    if (computersTurn()) return 'Let me think…';
+    return `Your turn${chess.isCheck() ? '. You’re in check' : ''}.`;
+  }
   return `${chess.turn() === 'w' ? 'White' : 'Black'} to move${chess.isCheck() ? ', in check' : ''}.`;
 }
 
 /** Redraws everything that depends on the game. */
 function refresh(): void {
   const { chess } = tracker!;
-  const last = lastMove();
+  think();
+  const next = answer();
+  const last = next?.move ?? lastMove();
   moveLine.replaceChildren();
   if (last) {
-    const small = document.createElement('small');
-    small.textContent = describe(last);
-    moveLine.append(`${last.from} – ${last.to}`, small);
+    moveLine.append(`${last.from} – ${last.to}`);
+    if (!next) {
+      const small = document.createElement('small');
+      small.textContent = describe(last);
+      moveLine.append(small);
+    }
   }
-  statusLine.textContent = turnMessage();
+  moveLine.classList.toggle('todo', !!next);
+  // Keep the comment up while the player thinks; it goes once they have moved.
+  $('say').textContent = next?.say ?? (computersTurn() || !chess.history().length ? '' : $('say').textContent);
+  if (step === 'play') statusLine.textContent = turnMessage();
 
-  $('board').replaceChildren(...chess.board().flatMap((row, r) => row.map((piece, f) => {
+  const cells = chess.board().flatMap((row, r) => row.map((piece, f) => {
     const cell = document.createElement('span');
     const name = 'abcdefgh'[f] + (8 - r);
     if ((r + f) % 2) cell.classList.add('d');
@@ -290,7 +455,8 @@ function refresh(): void {
       cell.textContent = `${GLYPHS[piece.type]}\uFE0E`;
     }
     return cell;
-  })));
+  }));
+  $('board').replaceChildren(...(settings.side === 'b' ? cells.reverse() : cells));
 
   const sans = chess.history();
   $('moves').replaceChildren(...sans.filter((_, i) => i % 2 === 0).map((_, n) => {
@@ -298,7 +464,7 @@ function refresh(): void {
     for (const san of sans.slice(n * 2, n * 2 + 2)) {
       const s = document.createElement('span');
       s.textContent = san;
-      li.append(s);
+      li.append(s, ' ');
     }
     return li;
   }));
@@ -306,8 +472,10 @@ function refresh(): void {
 
   const before = new Chess();
   sans.slice(0, -1).forEach(s => before.move(s));
-  fill('correct', sans.length ? before.moves({ verbose: true }).filter(m => m.san !== sans.at(-1)) : []);
-  fill('missed', chess.moves({ verbose: true }));
+  // The computer's own moves were asked for, so there is nothing to correct about them.
+  const mine = versus() && chess.turn() === settings.side;
+  fill('correct', sans.length && !mine ? before.moves({ verbose: true }).filter(m => m.san !== sans.at(-1)) : []);
+  fill('missed', next ? [next.move] : computersTurn() ? [] : chess.moves({ verbose: true }));
   $<HTMLButtonElement>('undo').disabled = !sans.length;
   offer([]);
   draw();
@@ -344,11 +512,17 @@ function show(s: Status): void {
   switch (s.kind) {
     case 'move':
       navigator.vibrate?.(40);
+      holdUntil = 0;
       return refresh();
     case 'takeback':
       refresh();
       say(`${s.move.san} was taken back. ${turnMessage()}`);
       return;
+    case 'different': {
+      const { from, to } = answer()!.move;
+      statusLine.textContent = `That looks like ${s.move.from} – ${s.move.to}. I wanted ${from} – ${to}: put it back and move that piece.`;
+      return;
+    }
     case 'unsure':
       statusLine.textContent = 'Not sure what I saw. Which move was it?';
       return offer(s.options);
@@ -357,6 +531,8 @@ function show(s: Status): void {
       return offer(s.options, m => NAMES[m.promotion!]);
     case 'partial':
       offer([]);
+      if (answer()) return void (statusLine.textContent = turnMessage());
+      if (computersTurn()) return;
       statusLine.textContent = 'The board changed, but that isn’t a full move yet. Finish it, or put the pieces back.';
       return;
     case 'ready':
@@ -369,6 +545,8 @@ setInterval(() => {
   if (document.hidden || step === 'intro') return;
   const frame = grab();
   if (step !== 'play' || !tracker || !frame) return;
+  // Until the computer has chosen, a bumped piece could pass for its move.
+  if (computersTurn() && !answer()) return;
   const status = tracker.push(frame, performance.now());
   if (status.kind !== 'moving') show(status);
 }, FRAME_MS);
@@ -381,7 +559,12 @@ $('rotate').onclick = () => { corners = rotateCorners(corners!, 1); draw(); };
 $('confirm').onclick = () => {
   try {
     if (tracker) tracker.calibrate(corners!, work.width, work.height);
-    else tracker = new Tracker(corners!, work.width, work.height);
+    else {
+      tracker = new Tracker(corners!, work.width, work.height);
+      answers = new Map();
+      said = [];
+    }
+    fresh = false;
   } catch {
     statusLine.textContent = 'Those corners don’t make a board. Tap them again.';
     return;
@@ -390,10 +573,17 @@ $('confirm').onclick = () => {
   refresh();
 };
 $('undo').onclick = () => {
-  const m = tracker!.undo();
-  if (!m) return;
+  // Against the computer, go back to the player's own turn.
+  const count = versus() && tracker!.chess.turn() === settings.side ? 2 : 1;
+  const back: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const m = tracker!.undo();
+    if (m) back.push(`${m.to} – ${m.from}${m.captured ? ` (and the ${NAMES[m.captured]} it took)` : ''}`);
+  }
+  if (!back.length) return;
+  $('say').textContent = '';
   refresh();
-  statusLine.textContent = `Undone. Put the pieces back: ${m.to} – ${m.from}${m.captured ? ', and the captured piece too' : ''}.`;
+  statusLine.textContent = `Undone. Put the pieces back: ${back.join(', then ')}.`;
 };
 $('fix').onclick = () => {
   const f = $('fixer');
@@ -423,7 +613,14 @@ $('new').onclick = () => {
   // Where the board is now, in case the phone was bumped since the corners were set.
   const h = tracker!.mapping;
   corners = [[0, 0], [8, 0], [8, 8], [0, 8]].map(([x, y]) => project(h, x, y)) as Corners;
+  thinking?.abort.abort();
+  thinking = null;
   tracker = null;
+  fresh = true;
   moveLine.replaceChildren();
+  $('say').textContent = '';
+  notice('');
   go('check', 'Set up the pieces for a new game. When your hands are off the board, tap Looks right.');
 };
+
+save();

@@ -34,6 +34,7 @@ p { margin: 0; }
 #status { color: var(--soft); min-height: 1.45em; }
 #move { font-size: clamp(44px, 15vw, 72px); font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
 #move small { display: block; font-size: 17px; font-weight: 400; letter-spacing: 0; color: var(--soft); line-height: 1.45; }
+#move.todo { color: light-dark(#a16207, var(--mark)); }
 #move:empty { display: none; }
 
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
@@ -44,6 +45,29 @@ button.main, #choices button { background: var(--key); color: var(--on-key); bor
 :focus-visible { outline: 3px solid var(--mark); outline-offset: 2px; }
 #fixer { display: grid; gap: 12px; margin-top: 14px; }
 #fixer label { display: grid; gap: 4px; color: var(--soft); }
+
+#say { margin: 14px 0 0; padding: 14px 16px; border-radius: 4px 16px 16px; background: light-dark(#e9f0dc, #1d382b); font-size: 19px; }
+#say:empty, #notice:empty { display: none; }
+#notice { margin-top: 12px; color: light-dark(#9a3412, #ffb48a); }
+
+#setup { display: none; gap: 14px; margin-top: 16px; }
+body[data-setup] #setup { display: grid; }
+fieldset { margin: 0; padding: 0; border: 0; display: flex; gap: 8px; }
+legend { padding: 0 0 6px; color: var(--soft); }
+fieldset label { flex: 1; position: relative; }
+fieldset input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+fieldset span { display: grid; place-items: center; min-height: 46px; padding: 0 6px; border: 1px solid var(--line); border-radius: 10px; font-size: 16px; }
+fieldset input:checked + span { background: light-dark(#e9f0dc, #28503b); border-color: var(--key); box-shadow: inset 0 0 0 1px var(--key); font-weight: 600; }
+fieldset input:focus-visible + span { outline: 3px solid var(--mark); outline-offset: 2px; }
+fieldset:disabled { opacity: .45; }
+
+#talk { display: none; margin-top: 20px; border-top: 1px solid var(--line); }
+body[data-step=intro] #talk, body[data-setup] #talk, body[data-step=play] #talk { display: block; }
+#talk summary { min-height: 48px; display: list-item; padding: 12px 0; cursor: pointer; }
+#talk p { font-size: 15px; color: var(--soft); margin-bottom: 12px; }
+#talk label { display: grid; gap: 4px; margin-bottom: 12px; }
+#talk input { font: inherit; font-size: 16px; width: 100%; min-height: 46px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; }
+a { color: inherit; }
 
 [data-for] { display: none; }
 body[data-step=intro] [data-for=intro], body[data-step=corners] [data-for=corners],
@@ -59,7 +83,7 @@ body[data-playing] #game { display: grid; grid-template-columns: minmax(0, 3fr) 
 #board .b { color: #12241b; }
 #moves { margin: 0; padding-left: 2.2em; max-height: 58vw; overflow-y: auto; font-variant-numeric: tabular-nums; }
 #moves::marker, #moves li::marker { color: var(--soft); }
-#moves li span { display: inline-block; width: 50%; }
+#moves li span { display: inline-block; width: 45%; }
 
 @media (min-width: 900px) {
   main { display: grid; grid-template-columns: 3fr 2fr; min-height: 100vh; }

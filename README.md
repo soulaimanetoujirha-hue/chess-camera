@@ -1,7 +1,7 @@
 # Chess camera
 
-Play chess on a real board while your phone watches. This is step 1: the camera
-follows the game and shows every move, like `e2 – e4`.
+Play chess against Claude on a real board. Your phone's camera reads your moves,
+and the page tells you which piece to move for Claude.
 
 ## Open it
 
@@ -24,6 +24,7 @@ continue anyway. Phones only allow the camera on https pages.
 2. Tap the four corners of the squares, in any order.
 3. Check that a1 is at White's left corner, then play. Take your hand away after
    each move; it shows up about a second later.
+4. On Claude's turn, move the piece the arrow shows. The camera checks it.
 
 When castling, move the king first. Otherwise the rook's move counts as a move.
 
@@ -38,9 +39,25 @@ best explains what changed.
 | `src/geometry.ts` | Maps the tapped corners to squares; finds where the camera is |
 | `src/vision.ts` | Finds what changed; scores every legal move against it |
 | `src/tracker.ts` | Follows the game: waits for hands to leave, plays, undoes |
+| `src/engine.ts` | Talks to the chess engine, which runs on the phone |
+| `src/opponent.ts` | Easy, medium, hard: which of the engine's moves are allowed |
+| `src/claude.ts` | Lets Claude pick one of those moves and comment on the game |
 | `src/main.ts` | Camera, corner tapping and the page itself |
 | `test/sim.ts` | Draws a fake 3D board, so tests can play whole games |
 
 ```bash
 npm test
 ```
+
+## Claude's comments
+
+Without a key, the chess engine plays by itself and stays quiet. With a
+[Claude API key](https://platform.claude.com/settings/keys), typed in under
+"Claude's comments", Claude chooses from the engine's shortlist and talks about
+the game. The key is kept in that browser's storage and sent only to Anthropic.
+Give it its own spending limit, and use Forget key on a shared phone.
+
+## Licences
+
+`public/engine` holds an unmodified build of
+[Stockfish.js](https://github.com/nmrugg/stockfish.js), under the GPL-3.0.
