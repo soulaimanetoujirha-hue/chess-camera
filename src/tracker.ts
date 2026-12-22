@@ -1,6 +1,6 @@
 import { Chess, type Move, type PieceSymbol } from 'chess.js';
 import { cameraPosition, homography, shift, type Corners, type Frame, type Homography } from './geometry';
-import { changeMap, PieceMasks, PX, rankMoves, realign, SIZE, total, warp, type Patch } from './vision';
+import { changeMap, PieceMasks, PX, rankMoves, realign, SIZE, total, warp, type Candidate, type Patch } from './vision';
 
 export type Status =
   | { kind: 'moving' }                       // something is moving over the board
@@ -24,6 +24,9 @@ const BUMP_CHANGE = 2.5;
 const MIN_CHANGE = 0.12;  // squares' worth of change below which nothing happened
 // These two were tuned on simulated games (test/sim.ts); real boards may need a nudge.
 const MIN_SCORE = 0.24;
+/** Fainter changes (a pale piece on a pale square) still count if no other move comes close. */
+const FAINT_SCORE = 0.17;
+const FAINT_LEAD = 5;
 /** Views kept for undoing and noticing takebacks. */
 const MAX_VIEWS = 20;
 const MIN_LEAD = 1.25;    // best move must beat the runner-up by this factor
@@ -51,8 +54,8 @@ export class Tracker {
    */
   private bumped: Patch | null = null;
   private puzzled = false;
-  /** What the board showed before each move that was undone, until the pieces are back. */
-  private undone: Patch[] = [];
+  /** Undone moves, last one undone last, and what the board showed after each; kept until the pieces are back. */
+  private undone: { view: Patch; lan: string }[] = [];
   /** The move the player was asked to make for the computer, if any. */
   private expected: Move | null = null;
   /** Best explanations of the last change seen, for manual correction. */
@@ -102,7 +105,7 @@ export class Tracker {
 
   private read(view: Patch, now: number): Status {
     if (!this.views.length) {
-      if (this.undone.some(u => total(changeMap(u, view)) < 0.5)) return { kind: 'ready' };
+      if (this.undone.some(u => total(changeMap(u.view, view)) < 0.5)) return { kind: 'ready' };
       this.undone = [];
       this.views.push(view.slice());
       return { kind: 'ready' };
@@ -120,14 +123,15 @@ export class Tracker {
     // After an undo the moves are still on the board, or only some are back; don't
     // read them again. Going by the picture, not by motion, because tapping "undo"
     // shakes the phone.
-    if (this.undone.some(u => total(changeMap(u, view)) < amount * 0.4)) return { kind: 'ready' };
+    if (this.undone.some(u => total(changeMap(u.view, view)) < amount * 0.4)) return { kind: 'ready' };
 
     let ranked = rankMoves(this.chess, change, this.masks);
-    if (this.bumped && !(ranked[0]?.score >= MIN_SCORE)) {
+    if (this.bumped && !isMove(ranked)) {
       const sinceBump = rankMoves(this.chess, changeMap(this.bumped, view), this.masks);
-      if (sinceBump[0]?.score >= MIN_SCORE) ranked = sinceBump;
+      if (isMove(sinceBump)) ranked = sinceBump;
     }
     const [best, second] = ranked;
+    const found = isMove(ranked);
     this.lastOptions = ranked.slice(0, 4).map(c => c.move);
     if (this.isTakeback(view, change, best?.score ?? 0)) {
       if (!this.stableFor('takeback', now, CONFIRM_MS)) return { kind: 'moving' };
@@ -138,6 +142,8 @@ export class Tracker {
       this.verdict.key = '';
       return { kind: 'takeback', move };
     }
+    // With only the reply put back, the board looks like the undone move being played.
+    if (found && best.move.lan === this.undone.at(-1)?.lan) return { kind: 'ready' };
     if (this.expected) {
       const { from, to } = this.expected;
       const score = ranked.find(c => c.move.from === from && c.move.to === to)?.score ?? 0;
@@ -146,13 +152,13 @@ export class Tracker {
         if (!this.stableFor('expected', now, CONFIRM_MS)) return { kind: 'moving' };
         return { kind: 'move', move: this.play(this.expected) };
       }
-      if (best && best.score >= MIN_SCORE && !(second && best.score < second.score * MIN_LEAD)) {
+      if (found && !(second && best.score < second.score * MIN_LEAD)) {
         if (!this.stableFor('different', now, CONFIRM_MS)) return { kind: 'moving' };
         return { kind: 'different', move: best.move };
       }
     }
-    if (!best || best.score < MIN_SCORE || this.expected) {
-      if (this.undone.length && amount < 0.6 * total(changeMap(this.undone[0], view))) {
+    if (!found || this.expected) {
+      if (this.undone.length && amount < 0.6 * total(changeMap(this.undone[0].view, view))) {
         // The pieces are back after an undo, though never on the exact same spot.
         this.views[this.views.length - 1] = view.slice();
         this.undone = [];
@@ -236,13 +242,20 @@ export class Tracker {
     if (!move) return null;
     // After a recalibration there is no older view: the board is relearned once it changes.
     const view = this.views.pop();
-    if (view) this.undone.push(view);
+    if (view) this.undone.push({ view, lan: move.lan });
     this.expected = null;
     this.verdict.key = '';
     this.bumped = null;
     this.puzzled = false;
     return move;
   }
+}
+
+/** Is the best explanation good enough to be a finished move? */
+function isMove([best, second]: Candidate[]): boolean {
+  if (!best) return false;
+  return best.score >= MIN_SCORE
+    || (best.score >= FAINT_SCORE && best.score >= FAINT_LEAD * ((second?.score ?? 0) + 0.02));
 }
 
 function isMotion(a: Patch, b: Patch): boolean {

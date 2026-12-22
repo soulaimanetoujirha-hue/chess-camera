@@ -38,3 +38,19 @@ test('undoing two moves survives putting the pieces back one at a time', () => {
   expect(t.tracker.waiting).toBe(false);
   expect(sans(t.move('d4'))).toEqual(['d4']);
 }, 30_000);
+
+test.each([1, 2, 3])('undoing a capture never replays the old move halfway (set %i)', seed => {
+  const t = new Table({ slop: 0.2, seed });
+  for (const m of ['e4', 'd5', 'Nf3', 'c5', 'Bc4', 'dxc4']) expect(sans(t.move(m)).filter(k => k !== 'partial')).toEqual([m]);
+  t.tracker.undo();
+  t.tracker.undo();
+  for (let i = 0; i < 2; i++) {
+    t.real.undo();
+    t.sim.hand = { x: 4, y: 4 };
+    t.watch(0.4);
+    t.sim.hand = null;
+    t.sim.set(t.real);
+    expect(sans(t.watch(2.2)).filter(k => k !== 'partial')).toEqual([]);
+  }
+  expect(sans(t.move('Bb5+')).filter(k => k !== 'partial')).toEqual(['Bb5+']);
+}, 30_000);
