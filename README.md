@@ -3,7 +3,12 @@
 Play chess on a real board while your phone watches. This is step 1: the camera
 follows the game and shows every move, like `e2 – e4`.
 
-## Run it
+## Open it
+
+<https://soulaimanetoujirha-hue.github.io/chess-camera/> - every push publishes it
+again once the tests pass. The camera picture stays on your phone.
+
+## Run it on your computer
 
 ```bash
 npm install
