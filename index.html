@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17392a">
+  <title>Chess camera</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path fill='%2317392a' d='M0 0h8v8H0z'/><path fill='%23e9f0dc' d='M0 0h4v4H0zM4 4h4v4H4z'/></svg>">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body data-step="intro">
+  <main>
+    <section id="stage" aria-label="Camera view">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+      <canvas id="loupe" width="240" height="240" hidden></canvas>
+    </section>
+
+    <section id="panel">
+      <p id="status" role="status">Set up the pieces for a new game and put your phone on a stand, looking down at the board.</p>
+      <p id="move" aria-live="assertive"></p>
+
+      <div id="choices" class="row"></div>
+
+      <div class="row" data-for="intro">
+        <button id="start" class="main">Open camera</button>
+      </div>
+      <div class="row" data-for="corners">
+        <button id="clear">Start over</button>
+      </div>
+      <div class="row" data-for="check">
+        <button id="confirm" class="main">Looks right</button>
+        <button id="rotate">Turn labels</button>
+        <button id="redo">Tap again</button>
+      </div>
+      <div class="row" data-for="play">
+        <button id="undo">Undo</button>
+        <button id="fix" aria-expanded="false" aria-controls="fixer">Wrong move?</button>
+        <button id="recorner">Fix corners</button>
+        <button id="new">New game</button>
+      </div>
+
+      <div id="fixer" hidden>
+        <label>The last move was really
+          <select id="correct"></select>
+        </label>
+        <label>It missed a move
+          <select id="missed"></select>
+        </label>
+      </div>
+
+      <div id="game" data-for="play">
+        <div id="board" role="img" aria-label="Current position"></div>
+        <ol id="moves"></ol>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
