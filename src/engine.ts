@@ -26,7 +26,7 @@ export function workerPort(): Port {
 }
 
 /** Slow phones stop here, whatever depth they reached. */
-const THINK_MS = 3000;
+const THINK_MS = 1500;
 const TIMEOUT_MS = 30_000;
 
 export class Engine {

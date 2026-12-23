@@ -2,7 +2,7 @@ import { Chess } from 'chess.js';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { describeTurn } from '../src/claude';
 import { Engine } from '../src/engine';
-import { judge, LEVELS, shortlist } from '../src/opponent';
+import { judge, LEVELS, shortlist, verdict } from '../src/opponent';
 import { processPort } from './engine-port';
 
 let port: ReturnType<typeof processPort>;
@@ -58,4 +58,23 @@ test('spots a blunder and tells Claude about it', async () => {
   expect(text).toContain('- Nxe5');
   expect(text).toContain('Them: watch this');
   expect(text).toContain('1. e4 e5 2. Qh5 Nc6 3. Qxe5+');
+});
+
+test('verdicts: blunders, great moves, and calm in between', async () => {
+  const judgeMove = async (fen: string, san: string) => {
+    const c = new Chess(fen);
+    const before = await engine.analyse(fen, 12, 2);
+    const m = c.move(san);
+    return verdict(before, await engine.analyse(c.fen(), 12, 1), m.lan);
+  };
+  const start = new Chess().fen();
+  expect(await judgeMove(start, 'e4')).toBeNull();
+  expect(await judgeMove(start, 'a3')).toBeNull();
+  const open = 'rnbqkbnr/pppp1ppp/8/4p2Q/4P3/8/PPPP1PPP/RNB1KBNR b KQkq - 1 2';
+  expect(await judgeMove(open, 'g6')).toBe('blunder'); // the queen takes e5 and h8
+  expect(await judgeMove(open, 'Nc6')).toBeNull();
+  // A queen up, giving back a pawn is nothing to shout about.
+  expect(await judgeMove('4k3/8/8/8/8/8/P7/Q3K3 w - - 0 1', 'Kf1')).toBeNull();
+  // The only move that saves the queen.
+  expect(await judgeMove('4k3/8/8/3q4/4B3/8/8/4K2R b K - 0 1', 'Qxe4+')).toBe('great');
 });

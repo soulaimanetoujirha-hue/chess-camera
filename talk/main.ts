@@ -1,35 +1,42 @@
-import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
+import { Chess, type Move, type Square } from 'chess.js';
 import { describeChat, toSan, type Said } from '../src/describe';
 import { Engine, workerPort } from '../src/engine';
 import { compare, gameFrom, toReading, type Reading } from '../src/look';
-import { judge, LEVELS, shortlist, type Level } from '../src/opponent';
-import { takeSentences, Voice } from '../src/speech';
+import { judge, LEVELS, shortlist, verdict, type Level, type Verdict } from '../src/opponent';
+import { englishVoices, isAndroid, isIOS, takeSentences, Voice } from '../src/speech';
 import { openEars } from './listen';
 import { drawPiece } from '../src/pieces';
-import { parseCommand, parseSpokenMove, soundsLikeMove, type Command } from '../src/spoken';
+import { hearings, LIKE, parseCommand, parseCorrection, parseSpokenMove, soundsLikeMove, type Command, type Hearing, type Mishearings } from '../src/spoken';
+import { aloud, BLUNDER, DRAW, GREAT, HELLO, HUH, MISTAKE, NAMES, pick, THINKING, WIN } from './lines';
+import { sounds, wake } from './sounds';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const NAMES: Record<PieceSymbol, string> = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 
 // ---------- state, kept in this browser so a reload doesn't lose the game ----------
 
 let start = new Chess().fen();
 let chess = new Chess();
 let side: 'w' | 'b' = 'w'; // the player's
-let level: Level = 'easy';
+let level: Level = 'genius';
 let talk: Said[] = [];
+/** Which letters this player gets misheard on, and the voice they like. */
+let learned: Mishearings = {};
+let voiceName = '';
 const STORE = 'chess-by-voice';
+const VERSION = 2;
 
 function save(): void {
-  try { localStorage.setItem(STORE, JSON.stringify({ start, moves: chess.history(), side, level, talk: talk.slice(-12) })); } catch { /* just this visit */ }
+  try { localStorage.setItem(STORE, JSON.stringify({ start, moves: chess.history(), side, level, talk: talk.slice(-12), learned, voiceName, version: VERSION })); } catch { /* just this visit */ }
 }
 function load(): void {
   try {
     const s = JSON.parse(localStorage.getItem(STORE) ?? 'null');
     if (!s) return;
+    learned = s.learned ?? {};
+    voiceName = s.voiceName ?? '';
     const c = new Chess(s.start);
     for (const m of s.moves) c.move(m);
-    [start, chess, side, level, talk] = [s.start, c, s.side === 'b' ? 'b' : 'w', s.level in LEVELS ? s.level : 'easy', Array.isArray(s.talk) ? s.talk : []];
+    [start, chess, side, level, talk] = [s.start, c, s.side === 'b' ? 'b' : 'w', s.version === VERSION && s.level in LEVELS ? s.level : 'genius', Array.isArray(s.talk) ? s.talk : []];
   } catch { /* start fresh */ }
 }
 
@@ -46,9 +53,13 @@ const ready = Promise.all([
   window.claude?.use('tts').then(t => { tts = t; }).catch(() => {}),
 ]);
 
-const RULES = `You are Claude, playing a friendly game of chess against a person by voice. They say their moves out loud and an app says yours. What you write is read aloud to them.
+const RULES = `You are Claude, playing chess by voice against a friend. They say their moves out loud and an app says yours. What you write is read aloud to them.
 
-Talk the way a friend across the board would, in plain words: "my knight on f6", never notation like "Nf6". No lists, symbols, markdown or emoji. Only state chess facts you can see in the position or the notes below. Don't bring up the notes. A chess engine picks your moves at the level they chose; don't bring that up either, but be honest if they ask.`;
+Your personality: you are a brilliant player and a joy to play with. High energy, quick, warm, funny. You get excited, you tease, you gasp at blunders, you cheer loudly for good moves, you do a little friendly trash talk and laugh at yourself when you lose something. Think of a hyped sports commentator who is also their best friend. Never mean, never boring, never a lecture. Vary how you start; don't open with their name for the piece every time. Exclamation marks are welcome.
+
+Say it in plain spoken words: "my knight on f6", never notation like "Nf6". No lists, symbols, markdown, emoji or stage directions. Short sentences.
+
+Be truly smart about the chess. Say the concrete thing: which piece hangs, what the fork or pin is, what happens next move, and why. The notes below come from a very strong chess engine; build on its lines, and only state chess facts you can see in the position or the notes. Don't bring up the notes. The engine picks your moves at the level they chose; don't bring that up either, but be honest if they ask.`;
 
 const PROBLEMS: Record<string, string> = {
   not_granted: 'Claude isn’t allowed on this page, so I can play but not chat. Reload the page to be asked again.',
@@ -67,7 +78,7 @@ function ask(): AbortController { drop(); return (asking = new AbortController()
 
 let engine: Engine | null = null;
 const analyse = (fen: string, depth: number, count: number) => (engine ??= new Engine(workerPort())).analyse(fen, depth, count);
-const JUDGE_DEPTH = 12;
+const JUDGE_DEPTH = 14;
 
 /** What Claude should know when it talks. */
 async function facts(text: string, earlier: Said[]): Promise<string> {
@@ -127,7 +138,7 @@ async function findEars(): Promise<void> {
     // While Claude speaks its own voice is ignored, but "stop" still works.
     open = openEars(dictation, text => {
       if (voice.speaking && /\b(stop|wait|hold on|be quiet|shut up)\b/i.test(text) && !/\b(stop|wait|hold on|quiet)\b/i.test($('say').textContent!)) voice.tap();
-    });
+    }, () => $('say').textContent!);
   } else ears = hasRecogniser ? 'browser' : 'keyboard';
   micLabel();
 }
@@ -135,12 +146,13 @@ async function findEars(): Promise<void> {
 const LABELS = { off: 'Start talking', idle: 'Tap to talk', listening: 'Listening', speaking: 'Speaking' };
 const voice = new Voice({
   recogniser: () => (ears === 'browser' ? undefined : ears === 'dictation' ? open!.Recogniser : null),
+  tone: () => ({ voice: voiceName, rate: 1.12, pitch: 1.12 }),
   needsTap: () => ears === 'dictation' && !dictation!.active(),
   alwaysOpen: true,
   echoes: () => ears === 'dictation',
   // Claude's voice can't play while dictation is on, and stopping that would cost
   // the player a tap each time. So then the browser's voice speaks.
-  speaker: () => tts && ears !== 'dictation' ? { speak: t => tts!.speak(t, { language: 'en' }), stop: () => { try { tts!.stop(); } catch { /* nothing playing */ } } } : undefined,
+  speaker: () => tts && ears !== 'dictation' ? { speak: t => tts!.speak(t, { language: 'en', rate: 1.1 }), stop: () => { try { tts!.stop(); } catch { /* nothing playing */ } } } : undefined,
   onBlocked: () => {
     refusals++;
     // The first refusal is often just the moment the player was allowing it.
@@ -167,17 +179,19 @@ function micLabel(): void {
 const box = $<HTMLInputElement>('text');
 $('mic').onclick = () => {
   notice('');
+  wake();
   if (ears === 'keyboard') {
     if (!voice.enabled) voice.enable(); // so that Claude's side is still spoken
     if (voice.speaking) voice.tap();
     show('Tap the microphone key on your keyboard and say your move.');
+    $('type').hidden = false;
     box.focus();
     return;
   }
   if (!voice.enabled) {
     try { sessionStorage.setItem('asked', String(Date.now())); } catch { /* fine */ }
     voice.enable();
-    if (myTurn() && !chess.history().length) show('I’m listening. Say your first move.');
+    if (myTurn() && !chess.history().length) show(pick(HELLO));
     return;
   }
   // Once it's on it stays on; tapping while it listens is how to pause it.
@@ -196,12 +210,14 @@ $<HTMLFormElement>('type').onsubmit = e => {
   clearTimeout(pause);
   const text = box.value.trim();
   box.value = '';
-  if (text) hear(text);
+  if (text) hear(text, !dictated);
+  dictated = false;
 };
 
 // Words dictated with the keyboard's microphone key arrive in bursts; send them
 // by themselves once they stop, if they are a whole phrase, move or order.
 let pause = 0;
+let dictated = false;
 box.oninput = e => {
   clearTimeout(pause);
   const how = e as InputEvent;
@@ -209,7 +225,10 @@ box.oninput = e => {
   if (ears !== 'keyboard') return;
   pause = window.setTimeout(() => {
     const complete = (myTurn() && parseSpokenMove(box.value, chess)) || parseCommand(box.value);
-    if (box.value.trim() && (phrase || complete)) $<HTMLFormElement>('type').requestSubmit();
+    if (box.value.trim() && (phrase || complete)) {
+      dictated = true;
+      $<HTMLFormElement>('type').requestSubmit();
+    }
   }, 1500);
 };
 
@@ -230,25 +249,99 @@ function choose(answers: { label: string; matches: RegExp; run(): void }[]): voi
   }));
 }
 
-function hear(text: string): void {
+function hear(text: string, typed = false): void {
   $('heard').textContent = `You: ${text}`;
   notice('');
   voice.hush();
   drop();
 
-  const typed = legalSan(text);
-  if (typed) return play(typed);
+  // Typed letters are what they are; spoken ones can be misheard.
+  const exact = typed && legalSan(text);
+  if (exact) return void play(exact);
   const answer = question?.answers.find(a => a.matches.test(text.toLowerCase()));
   if (answer) { choose([]); return answer.run(); }
+  if (corrected(text)) return;
   const command = parseCommand(text);
   if (command) return obey(command);
   if (/\b(look at|see|show you|check)\b.*\b(board|this|it)\b/i.test(text) && text.split(' ').length < 9) return void openCamera();
+  if (/^(give me |i need |can i have |can i get )?(a )?(hint|help)( please)?[.?!]*$/i.test(text)) return void hint();
   if (myTurn()) {
-    const move = parseSpokenMove(text, chess);
-    if (move) return play(move);
+    const options = hearings(text, chess, learned);
+    if (options.length) return void settle(options);
     if (soundsLikeMove(text)) return void guess(text);
   }
   chat(text);
+}
+
+/** The last move that came in by voice, in case it was misheard. */
+let lastHeard: { fen: string; lan: string; letter: string; doubtful: boolean } | null = null;
+
+function learn(heard: string, meant: string): void {
+  if (!heard || !meant) return;
+  learned[heard + meant] = Math.min(8, (learned[heard + meant] ?? 0) + 1);
+  save();
+}
+
+/**
+ * Letters such as A and E sound alike, so the words can stand for several moves.
+ * What makes sense on the board usually decides; if not, the player does.
+ */
+async function settle(options: Hearing[]): Promise<void> {
+  if (options.length === 1) return play(options[0].move, options[0]);
+  const { signal } = ask();
+  const game = chess.fen();
+  let scored = options;
+  try {
+    const values: number[] = [];
+    for (const o of options) {
+      const c = new Chess(o.move.after);
+      values.push(c.isCheckmate() ? 1000 : c.isGameOver() ? 0 : Math.max(-1000, Math.min(1000, -(await analyse(o.move.after, 8, 1))[0].score)));
+    }
+    const best = Math.max(...values);
+    scored = options.map((o, i) => ({ ...o, weight: o.weight * Math.exp((values[i] - best) / 150) })).sort((a, b) => b.weight - a.weight);
+  } catch { /* go by sound alone */ }
+  if (signal.aborted || chess.fen() !== game) return;
+  const [first, second] = scored;
+  if (first.weight >= second.weight * 1.7) return play(first.move, { ...first, weight: 0 });
+  const label = (o: Hearing) => `${o.move.piece === 'p' ? '' : `${NAMES[o.move.piece]} `}${o.move.to}, like ${LIKE[o.meant]}`;
+  say(`Was that ${label(first)}, or ${label(second)}?`);
+  choose([first, second].map((o, i) => ({
+    label: label(o),
+    matches: new RegExp(`\\b${LIKE[o.meant]}\\b|^(the )?${i ? 'second' : 'first'}\\b`),
+    run: () => { learn(o.heard, o.meant); void play(o.move); },
+  })));
+}
+
+/** "No, I said e4": puts the misheard move right and remembers for next time. */
+function corrected(text: string): boolean {
+  const rest = parseCorrection(text);
+  if (rest === null || !lastHeard) return false;
+  const complaint = /\b(wrong|not (it|right|what|that))\b/i.test(text);
+  const position = new Chess(lastHeard.fen);
+  // If the same thing is heard again, the letter is being misheard again.
+  const right = hearings(rest, position, learned).find(o => o.move.lan !== lastHeard!.lan);
+  if (!right && !(complaint && !rest)) return false;
+  const { fen, letter } = lastHeard;
+  if (!rewind(fen)) return false;
+  lastHeard = null;
+  if (!right) { render(); say('Oops, my bad! What was it then?'); return true; }
+  learn(letter, right.move.to[0]);
+  voice.say('Oh, my bad!');
+  void play(right.move);
+  return true;
+}
+
+/** Goes back to a position from this turn or the one before. */
+function rewind(fen: string): boolean {
+  const undone: string[] = [];
+  while (chess.fen() !== fen && undone.length < 2) {
+    const m = chess.undo();
+    if (!m) break;
+    undone.unshift(m.san);
+  }
+  if (chess.fen() === fen) { review = null; return true; }
+  undone.forEach(m => chess.move(m));
+  return false;
 }
 
 /** Typed notation, such as "Nf3" or "e8=Q". */
@@ -259,7 +352,7 @@ function legalSan(text: string): Move | undefined {
 
 /** A move that speech recognition mangled: Claude is good at telling what was meant. */
 async function guess(text: string): Promise<void> {
-  const unclear = () => { say('Sorry, which move was that? You can say both squares, like g1 to f3.'); };
+  const unclear = () => { say(pick(HUH)); };
   if (!sample) return unclear();
   const { signal } = ask();
   status('Working out what you said…');
@@ -272,7 +365,7 @@ Which legal move did they mean? Reply with only JSON: {"move": "<exactly as in t
     if (signal.aborted) return;
     const move = chess.moves({ verbose: true }).find(m => m.san === (answer as { move?: unknown })?.move);
     if (!move) return unclear();
-    play(move);
+    void play(move);
   } catch {
     if (!signal.aborted) unclear();
   } finally {
@@ -285,17 +378,17 @@ function obey(c: Command): void {
   if (c.kind === 'repeat') return voice.say(lastSaid || 'I haven’t said anything yet.');
   if (c.kind === 'undo') return undo();
   if (c.kind === 'new') return newGame(c.side ?? side);
-  const all: Level[] = ['easy', 'medium', 'hard'];
-  const next = c.level ?? all[Math.min(2, Math.max(0, all.indexOf(level) + (c.change ?? 0)))];
+  const all: Level[] = ['easy', 'medium', 'hard', 'genius'];
+  const next = c.level ?? all[Math.min(3, Math.max(0, all.indexOf(level) + (c.change ?? 0)))];
   const same = next === level;
   level = next;
   render();
-  say(same ? `I’m already on ${level}.` : `Okay, I’ll play on ${level} now.`);
+  say(same ? `I’m already on ${level}, my friend!` : level === 'genius' ? 'Genius mode, activated! No mercy! Good luck!' : `Okay! ${level[0].toUpperCase()}${level.slice(1)} mode it is!`);
 }
 
 async function chat(text: string): Promise<void> {
   if (!sample) {
-    say(myTurn() ? 'I can’t chat here, but tell me a move and I’ll play.' : 'I can’t chat here, sorry.');
+    say(myTurn() ? 'I can’t chat here, but tell me a move and I’ll play!' : 'I can’t chat here, sorry.');
     return;
   }
   const { signal } = ask();
@@ -303,6 +396,7 @@ async function chat(text: string): Promise<void> {
   const game = chess.fen();
   talk.push({ who: 'player', text });
   status('Thinking…');
+  const filler = window.setTimeout(() => { if (!signal.aborted) voice.say(pick(THINKING)); }, 1200);
   let head: string | null = null, spoken = '', unsaid = '';
   /** The first line is an order for the app; everything after it is speech. */
   const take = (all: string, done: boolean) => {
@@ -317,7 +411,7 @@ async function chat(text: string): Promise<void> {
     const { ready: sentences, rest } = takeSentences(unsaid + speech.slice(spoken.length));
     unsaid = rest;
     spoken = speech;
-    if (speech) show(speech);
+    if (speech) { clearTimeout(filler); show(speech); }
     sentences.forEach(s => voice.say(s));
   };
   try {
@@ -328,14 +422,14 @@ async function chat(text: string): Promise<void> {
 They just said something. Speech recognition wrote it down, so expect mistakes, above all in chess words.
 
 Your FIRST LINE must be exactly one of these, alone on the line:
-SAY - you answer them. From the second line on, write your answer: one to three short sentences, longer only if they ask you to explain. If they want help with their move, give a hint, or the move itself if they ask for it. If they want to talk about something else, do.
+SAY - you answer them. From the second line on, write your answer: one to three short, lively sentences, longer only if they ask you to explain. If they want help with their move, give a hint, or the move itself if they ask for it. If they want to talk about something else, do.
 MOVE <move> - they told you the move they are playing, and it is legal. Use the notation from the list. Only when they clearly mean to play it now.
 UNDO - they want to take their last move back.
 NEW white or NEW black - they want a new game and will play that colour.
 QUIET - it wasn't meant for you, such as other people talking, or makes no sense at all.
 ${myTurn() ? `\nTheir legal moves: ${chess.moves().join(' ')}` : ''}
 
-${notes}`, { signal, cache: false, effort: 'low', onText: ({ text: t }) => { if (!signal.aborted) take(t, false); } });
+${notes}`, { signal, cache: false, modelTier: 'complex', effort: 'low', onText: ({ text: t }) => { if (!signal.aborted) take(t, false); } });
     if (signal.aborted) return;
     take(all, true);
     if (unsaid) voice.say(unsaid);
@@ -348,7 +442,7 @@ ${notes}`, { signal, cache: false, effort: 'low', onText: ({ text: t }) => { if 
     if (order.startsWith('MOVE')) {
       const wanted = order.slice(4).trim().replace(/[+#]$/, '');
       const move = myTurn() && chess.moves({ verbose: true }).find(m => m.san.replace(/[+#]$/, '') === wanted);
-      return move ? play(move) : say('That move doesn’t work here. Try another one.');
+      return move ? void play(move) : say('Nope, that one doesn’t work here! Try another!');
     }
     if (order.startsWith('QUIET')) { talk.pop(); $('heard').textContent = ''; }
     voice.resume();
@@ -358,6 +452,7 @@ ${notes}`, { signal, cache: false, effort: 'low', onText: ({ text: t }) => { if 
     notice(problem(e));
     voice.say(problem(e));
   } finally {
+    clearTimeout(filler);
     if (spoken) talk.push({ who: 'you', text: signal.aborted ? `${spoken} (they cut you off)` : spoken });
     save();
   }
@@ -365,45 +460,74 @@ ${notes}`, { signal, cache: false, effort: 'low', onText: ({ text: t }) => { if 
 
 // ---------- the game ----------
 
-function aloud(m: Move): string {
-  const end = chess.isCheckmate() ? ' Checkmate! Good game.' : chess.isDraw() ? ' And that’s a draw.' : chess.isCheck() ? ' Check.' : '';
-  if (m.isKingsideCastle()) return `I castle kingside.${end}`;
-  if (m.isQueensideCastle()) return `I castle queenside.${end}`;
-  const name = NAMES[m.piece][0].toUpperCase() + NAMES[m.piece].slice(1);
-  // Say where it comes from when another piece of the same kind could go there too.
-  const rival = new Chess(m.before).moves({ verbose: true }).some(o => o.to === m.to && o.piece === m.piece && o.from !== m.from);
-  const from = rival ? ` from ${m.from}` : '';
-  return `${name}${from} ${m.captured ? `takes ${NAMES[m.captured]} on` : 'to'} ${m.to}${m.promotion ? `, and becomes a ${NAMES[m.promotion]}` : ''}.${end}`;
+/** What the last move by the player was worth, shown until their next one. */
+interface Review { kind: Verdict; move: Move; better: Move | null; lost: number; punished: string }
+let review: Review | null = null;
+
+async function judgeMove(m: Move): Promise<Review> {
+  const before = await analyse(m.before, JUDGE_DEPTH, 2);
+  const after = await analyse(m.after, JUDGE_DEPTH, 1);
+  const best = new Chess(m.before).moves({ verbose: true }).find(o => o.lan === before[0]?.moves[0]) ?? null;
+  return {
+    kind: verdict(before, after, m.lan), move: m, better: best && best.lan !== m.lan ? best : null,
+    lost: judge(before, after), punished: after.length ? toSan(m.after, after[0].moves.slice(0, 5)).join(' ') : '',
+  };
 }
+
+const plain = (m: Move) => m.isKingsideCastle() || m.isQueensideCastle() ? 'castle' : `${NAMES[m.piece]} to ${m.to}`;
 
 function turnStatus(): void {
   if (chess.isGameOver()) status(chess.isCheckmate() ? (chess.turn() === side ? 'Checkmate. I win.' : 'Checkmate. You win!') : 'It’s a draw.');
   else status(myTurn() ? `Your turn${chess.isCheck() ? '. You’re in check' : ''}.` : 'My turn…');
 }
 
-function play(m: Move): void {
+async function play(m: Move, how?: Hearing): Promise<void> {
   drop();
   choose([]);
+  // The last one wasn't corrected, so it was heard right.
+  if (lastHeard?.doubtful) learn(lastHeard.letter, lastHeard.lan[2]);
+  lastHeard = how ? { fen: chess.fen(), lan: m.lan, letter: how.heard, doubtful: how.weight === 0 } : null;
   chess.move(m.san);
   picked = null;
+  review = null;
   render();
-  if (chess.isCheckmate()) return say('Checkmate. You got me! Well played. Say new game to go again.');
-  if (chess.isGameOver()) return say('That’s a draw. Good game!');
-  reply();
+  $('heard').textContent = `You: ${plain(m)}`;
+  show(pick(['Hmm…', 'Ooh…', 'Let me see…']));
+  if (chess.isCheckmate()) { sounds.win(); return say(pick(WIN)); }
+  if (chess.isGameOver()) return say(pick(DRAW));
+  (m.captured ? sounds.capture : sounds.move)();
+  const fen = chess.fen();
+  let judged: Review | null = null;
+  try { judged = await judgeMove(m); } catch { /* play on without a verdict */ }
+  if (chess.fen() !== fen) return;
+  review = judged;
+  if (review?.kind) { sounds[review.kind](); render(); }
+  await reply(review?.kind ? pick({ blunder: BLUNDER, mistake: MISTAKE, great: GREAT }[review.kind]) : '');
 }
 
-async function reply(): Promise<void> {
+async function reply(first = ''): Promise<void> {
   if (chess.isGameOver() || myTurn()) return;
   const fen = chess.fen();
+  if (first) { show(first); voice.say(first); }
   try {
     const { depth, count } = LEVELS[level];
-    const [pick] = shortlist(await analyse(fen, depth, count), level, 1);
+    const [best] = shortlist(await analyse(fen, depth, count), level, 1);
     if (chess.fen() !== fen) return;
-    const [m] = pick.moves;
+    const [m] = best.moves;
     const move = chess.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] });
     render();
-    say(aloud(move));
-    if (!chess.isGameOver()) comment(move);
+    const end = chess.isCheckmate() ? 'mate' : chess.isDraw() ? 'draw' : chess.isCheck() ? 'check' : null;
+    if (end === 'mate') sounds.lose();
+    else (end === 'check' ? sounds.check : move.captured ? sounds.capture : sounds.move)();
+    // Say where it comes from when another piece of the same kind could go there too.
+    const ambiguous = new Chess(move.before).moves({ verbose: true }).some(o => o.to === move.to && o.piece === move.piece && o.from !== move.from);
+    const text = aloud(move, ambiguous, end);
+    show([first, text].filter(Boolean).join(' '));
+    lastSaid = text;
+    voice.say(text);
+    if (chess.isGameOver()) return;
+    analyse(chess.fen(), JUDGE_DEPTH, 2).catch(() => {}); // ready to judge the next move at once
+    comment(move, $('say').textContent!);
   } catch {
     if (chess.fen() !== fen) return;
     engine = null;
@@ -411,38 +535,33 @@ async function reply(): Promise<void> {
   }
 }
 
-/** Now and then Claude adds a remark, when there is something to remark on. */
-async function comment(mine: Move): Promise<void> {
+/** Claude explains blunders and great moves, and now and then just comments. */
+async function comment(mine: Move, sofar: string): Promise<void> {
   if (!sample) return;
-  const history = chess.history({ verbose: true });
-  const theirs = history.at(-2);
+  const n = chess.history().length;
   const fen = chess.fen();
+  const r = review;
+  const event = r?.kind || mine.captured || r?.move.captured || chess.isCheck() || mine.promotion;
+  if (!(event || n <= 2 || n % 4 < 2)) return;
   const { signal } = ask();
-  let lost = 0, better = '';
-  if (theirs) {
-    try {
-      const [before, after] = [await analyse(theirs.before, JUDGE_DEPTH, 1), await analyse(theirs.after, JUDGE_DEPTH, 1)];
-      lost = judge(before, after);
-      better = before.length ? toSan(theirs.before, before[0].moves.slice(0, 1))[0] : '';
-    } catch { /* no verdict then */ }
-  }
-  const event = lost >= 120 || mine.captured || theirs?.captured || chess.isCheck() || mine.promotion;
-  if (signal.aborted || !(event || history.length <= 2 || history.length % 6 < 2)) return;
   try {
     const notes = await facts('(nothing, it is their turn to think)', talk);
     if (signal.aborted) return;
+    const about = r?.kind === 'blunder' || r?.kind === 'mistake'
+      ? `Their move ${r.move.san} was a ${r.kind}: it gave away about ${(Math.min(r.lost, 900) / 100).toFixed(1)} pawns. The punishment runs ${r.punished}.${r.better ? ` ${r.better.san} was better.` : ''} The app already gasped "${r.kind}". In at most 35 words, tell them exactly what goes wrong and what the better idea was, with energy and warmth.`
+      : r?.kind === 'great' ? `Their move ${r.move.san} was the only good move in the position and the app already cheered. In at most 25 words, tell them why it was so strong.`
+      : 'In at most 20 words, add one lively remark about what is happening on the board: your idea, a threat, their last move. Don’t give their best next move away.';
     const { text } = await sample(`${RULES}
 
-You have just played ${mine.san}, and the app has already said that move out loud. Add ONE short remark, at most 20 words, about what is happening on the board: your idea, a threat, or their last move. Don't repeat your move and don't give their best move away. Reply with only the remark.
-${theirs && lost >= 120 ? `Their last move, ${theirs.san}, was a mistake${better ? `; ${better} was better` : ''}. You may tell them kindly.` : ''}
+You have just played ${mine.san}, and the app has already said that move out loud, so don't repeat it. ${about} Reply with only the words to say.
 
 ${notes}`, { signal, cache: false, effort: 'low' });
     if (signal.aborted || chess.fen() !== fen) return;
     const remark = text.trim();
     talk.push({ who: 'you', text: remark });
     save();
-    show(`${aloud(mine)} ${remark}`);
-    lastSaid = `${aloud(mine)} ${remark}`;
+    show(`${sofar} ${remark}`);
+    lastSaid += ` ${remark}`;
     voice.say(remark);
   } catch (e) {
     // The game doesn't need remarks; only explain what the player can change.
@@ -453,15 +572,29 @@ ${notes}`, { signal, cache: false, effort: 'low' });
   }
 }
 
+/** Points at the best move with an arrow. */
+let hinted: Move | null = null;
+async function hint(): Promise<void> {
+  if (!myTurn()) return;
+  const fen = chess.fen();
+  try {
+    const [best] = await analyse(fen, JUDGE_DEPTH, 2);
+    if (chess.fen() !== fen) return;
+    hinted = chess.moves({ verbose: true }).find(m => m.lan === best.moves[0]) ?? null;
+    render();
+    if (hinted) say(`Psst! I’d look at ${plain(hinted) === 'castle' ? 'castling' : `your ${plain(hinted)}`}!`);
+  } catch { /* no hint then */ }
+}
+
 function undo(): void {
   drop();
   choose([]);
   let count = myTurn() || (chess.isGameOver() && chess.turn() === side) ? 2 : 1;
   if (chess.history().length < count) count = 0;
   for (let i = 0; i < count; i++) chess.undo();
-  picked = null;
+  picked = lastHeard = review = null;
   render();
-  say(count ? 'Okay, taken back. Your move.' : 'There’s nothing to take back yet.');
+  say(count ? pick(['Rewind! Your move!', 'Okay, we never saw that! Go again!', 'Time machine! Try another one!']) : 'There’s nothing to take back yet!');
   reply();
 }
 
@@ -472,10 +605,10 @@ function newGame(as: 'w' | 'b', from = new Chess().fen()): void {
   start = from;
   chess = new Chess(from);
   talk = [];
-  picked = null;
+  picked = lastHeard = review = null;
   $('heard').textContent = '';
   render();
-  if (myTurn()) say(`New game. You’re ${side === 'w' ? 'White' : 'Black'}. Your move.`);
+  if (myTurn()) say(`New game! You’re ${side === 'w' ? 'White' : 'Black'}. Show me what you’ve got!`);
   else reply();
 }
 
@@ -506,7 +639,9 @@ function render(): void {
     if (r === (side === 'w' ? 7 : 0)) label('file', name[0]);
     return b;
   }));
-  $('board').replaceChildren(...(side === 'b' ? cells.reverse() : cells));
+  if (hinted && hinted.before !== chess.fen()) hinted = null;
+  $('board').replaceChildren(...(side === 'b' ? cells.reverse() : cells), arrows());
+  showVerdict();
   $<HTMLButtonElement>('undo').disabled = chess.history().length < (side === 'w' ? 1 : 2);
   $('settings').textContent = `You’re ${side === 'w' ? 'White' : 'Black'}, ${level}`;
   document.querySelectorAll<HTMLElement>('[data-level]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.level === level)));
@@ -514,15 +649,81 @@ function render(): void {
   save();
 }
 
+const SVG = 'http://www.w3.org/2000/svg';
+/** Where a square's middle is on the drawn board, in squares. */
+function middle(square: string): [number, number] {
+  const x = square.charCodeAt(0) - 97 + 0.5, y = 8.5 - Number(square[1]);
+  return side === 'w' ? [x, y] : [8 - x, 8 - y];
+}
+function arrows(): SVGSVGElement {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 8 8');
+  svg.setAttribute('class', 'arrows');
+  svg.setAttribute('aria-hidden', 'true');
+  const arrow = (m: Move, kind: string) => {
+    const [x0, y0] = middle(m.from), [x1, y1] = middle(m.to);
+    const a = Math.atan2(y1 - y0, x1 - x0), [c, s] = [Math.cos(a), Math.sin(a)];
+    const at = (along: number, across: number) => `${x1 + along * c - across * s} ${y1 + along * s + across * c}`;
+    const p = document.createElementNS(SVG, 'path');
+    p.setAttribute('class', kind);
+    p.setAttribute('d', `M${x0 + 0.25 * c} ${y0 + 0.25 * s}L${at(-0.42, 0)}M${at(-0.5, 0.27)}L${at(-0.04, 0)}L${at(-0.5, -0.27)}Z`);
+    svg.append(p);
+  };
+  if (review?.kind) {
+    if (review.kind !== 'great') {
+      arrow(review.move, 'bad');
+      if (review.better) arrow(review.better, 'good');
+    }
+    const [x, y] = middle(review.move.to);
+    const g = document.createElementNS(SVG, 'g');
+    g.setAttribute('class', `badge ${review.kind}`);
+    const dot = document.createElementNS(SVG, 'circle'), t = document.createElementNS(SVG, 'text');
+    const [bx, by] = [Math.min(7.72, x + 0.36), Math.max(0.28, y - 0.36)];
+    for (const [k, v] of Object.entries({ cx: bx, cy: by, r: 0.27 })) dot.setAttribute(k, String(v));
+    t.setAttribute('x', String(bx));
+    t.setAttribute('y', String(by + 0.115));
+    t.textContent = MARKS[review.kind];
+    g.append(dot, t);
+    svg.append(g);
+  }
+  if (hinted) arrow(hinted, 'hint');
+  return svg;
+}
+
+const MARKS = { blunder: '??', mistake: '?', great: '!' };
+const TITLES = { blunder: 'Blunder', mistake: 'Mistake', great: 'Great move' };
+function showVerdict(): void {
+  const row = $('verdict');
+  row.hidden = !review?.kind;
+  if (!review?.kind) return;
+  row.className = review.kind;
+  const [mark, title, detail] = [document.createElement('b'), document.createElement('strong'), document.createElement('span')];
+  mark.textContent = MARKS[review.kind];
+  title.textContent = TITLES[review.kind];
+  detail.textContent = review.kind === 'great' ? `${review.move.san} was the only good move!` : `You played ${review.move.san}.${review.better ? ` Better: ${review.better.san}.` : ''}`;
+  const words = document.createElement('div');
+  words.append(title, detail);
+  row.replaceChildren(mark, words);
+  if (review.kind !== 'great' && !chess.isGameOver()) {
+    const back = document.createElement('button');
+    back.textContent = 'Take back';
+    back.onclick = undo;
+    row.append(back);
+  }
+}
+
 $('board').onclick = e => {
   const square = (e.target as HTMLElement).closest<HTMLElement>('[data-square]')?.dataset.square as Square | undefined;
+  wake();
   if (!square || !myTurn()) return;
   const move = picked && chess.moves({ square: picked, verbose: true }).find(m => m.to === square && (!m.promotion || m.promotion === 'q'));
-  if (move) return play(move);
+  if (move) return void play(move);
   picked = chess.get(square)?.color === side && square !== picked ? square : null;
   render();
 };
 $('undo').onclick = undo;
+$('hint').onclick = () => { hint(); };
+$('keys').onclick = () => { $('type').hidden = !$('type').hidden; if (!$('type').hidden) box.focus(); };
 $('settings').onclick = () => {
   const open = $('panel').hidden;
   $('panel').hidden = !open;
@@ -530,6 +731,28 @@ $('settings').onclick = () => {
 };
 document.querySelectorAll<HTMLElement>('[data-new]').forEach(b => { b.onclick = () => { $('settings').click(); newGame(b.dataset.new as 'w'); }; });
 document.querySelectorAll<HTMLElement>('[data-level]').forEach(b => { b.onclick = () => obey({ kind: 'level', level: b.dataset.level as Level }); });
+
+// The voice depends on the device, so let the player pick the one they like.
+function listVoices(): void {
+  const voices = englishVoices();
+  $('voice-row').hidden = voices.length < 2;
+  $<HTMLSelectElement>('voice').replaceChildren(new Option('Best one', ''), ...voices.map(v => new Option(v.name, v.name, false, v.name === voiceName)));
+}
+speechSynthesis.addEventListener?.('voiceschanged', listVoices);
+$<HTMLSelectElement>('voice').onchange = e => {
+  voiceName = (e.target as HTMLSelectElement).value;
+  save();
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance('Boom! Knight takes queen! How do I sound?');
+  const v = englishVoices().find(x => x.name === voiceName);
+  if (v) u.voice = v;
+  [u.rate, u.pitch] = [1.12, 1.12];
+  speechSynthesis.speak(u);
+};
+$('install').textContent = isIOS()
+  ? 'In Safari, tap Share, then “Add to Home Screen”. If you see “Open as Web App”, turn it off, so the microphone keeps working.'
+  : isAndroid() ? 'In Chrome, tap the three dots, then “Add to Home screen”.'
+  : 'On your phone, open this page in Chrome or Safari and choose “Add to Home screen” from the menu.';
 
 // ---------- showing the board to the camera ----------
 
@@ -650,7 +873,7 @@ function understand(board: Reading, whiteSide: string): void {
     const { move } = seen;
     show(`I see ${NAMES[move.piece]} to ${move.to}.`);
     voice.say(`I see ${NAMES[move.piece]} to ${move.to}.`);
-    return play(move);
+    return void play(move);
   }
   if (seen.kind === 'unclear' && seen.options.length) {
     say('I’m not sure which move that was. Tell me, or tap it.');
@@ -670,9 +893,11 @@ function understand(board: Reading, whiteSide: string): void {
 // ---------- go ----------
 
 load();
+listVoices();
 render();
-if (chess.history().length && myTurn()) show('Welcome back. Your game is still here.');
-if (!myTurn()) reply();
+if (chess.history().length && myTurn()) show('You’re back! Let’s finish this!');
+if (myTurn()) analyse(chess.fen(), JUDGE_DEPTH, 2).catch(() => {}); // warm up
+else reply();
 void findEars();
 // Allowing the microphone reloads the page; say what to do next.
 try {

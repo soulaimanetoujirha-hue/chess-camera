@@ -68,6 +68,8 @@ export interface VoiceOptions {
   alwaysOpen?: boolean;
   /** The microphone may still be delivering our own voice just after we stop speaking. */
   echoes?(): boolean;
+  /** How the browser's voice should sound. */
+  tone?(): { voice?: string; rate: number; pitch: number };
   /** The microphone isn't allowed. Without this, a message goes to onProblem. */
   onBlocked?(): void;
   onState(state: VoiceState): void;
@@ -228,8 +230,10 @@ export class Voice {
 
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-US';
-    const voice = pickVoice();
+    const tone = this.opt.tone?.();
+    const voice = pickVoice(tone?.voice);
     if (voice) u.voice = voice;
+    if (tone) [u.rate, u.pitch] = [tone.rate, tone.pitch];
     const length = 2500 + text.length * 110;
     const entry = { text, until: Infinity };
     this.recent = [...this.recent.filter(r => r.until > Math.min(Date.now(), this.micStarted)), entry];
@@ -383,10 +387,13 @@ if (this.worked) this.retry();
   }
 }
 
+export const englishVoices = () => speechSynthesis.getVoices().filter(v => /^en\b/i.test(v.lang));
+
 /** The nicest English voice on the device; novelty voices are why "the first one" won't do. */
-function pickVoice(): SpeechSynthesisVoice | undefined {
-  const english = speechSynthesis.getVoices().filter(v => /^en\b/i.test(v.lang));
-  return english.find(v => /natural|neural|premium|enhanced|siri/i.test(v.name))
+function pickVoice(wanted?: string): SpeechSynthesisVoice | undefined {
+  const english = englishVoices();
+  return english.find(v => v.name === wanted)
+    ?? english.find(v => /natural|neural|premium|enhanced|siri/i.test(v.name))
     ?? english.find(v => /google us english|samantha|daniel/i.test(v.name))
     ?? english.find(v => v.default);
 }

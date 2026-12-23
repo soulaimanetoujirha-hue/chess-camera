@@ -12,7 +12,7 @@ interface Sample {
   json(input: string, options?: SampleOptions): Promise<unknown>;
   limits(): Promise<{ images?: unknown }>;
 }
-interface Tts { speak(text: string, options?: { language?: string }): Promise<void>; stop(): void }
+interface Tts { speak(text: string, options?: { language?: string; rate?: number }): Promise<void>; stop(): void }
 interface Dictation {
   start(options?: { language?: string }): Promise<void>;
   stop(): Promise<void>;

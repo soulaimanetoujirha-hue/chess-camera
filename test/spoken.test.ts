@@ -1,6 +1,6 @@
 import { Chess } from 'chess.js';
 import { describe, expect, test } from 'vitest';
-import { parseCommand, parseSpokenMove, soundsLikeMove } from '../src/spoken';
+import { hearings, parseCommand, parseCorrection, parseSpokenMove, soundsLikeMove } from '../src/spoken';
 import { compare, gameFrom, rotate, rowsOf, toReading } from '../src/look';
 
 const START = new Chess().fen();
@@ -114,5 +114,40 @@ describe('photos', () => {
     expect(toReading(['rnbqkbnr', 'pppppppp', '8', '8', '4P3', '. . . . . . . .', 'PPPP1PPP', 'RNBQKBNR'])?.[4]).toBe('....P...');
     expect(toReading(['rnbqkbnr'])).toBeNull();
     expect(toReading('nope')).toBeNull();
+  });
+});
+
+describe('letters that sound alike', () => {
+  const start = () => new Chess();
+  const list = (text: string, fen = START, learned = {}) => hearings(text, new Chess(fen), learned).map(h => h.move.san);
+
+  test('a and e: both are considered when both are legal', () => {
+    expect(list('a4').slice(0, 2)).toEqual(['a4', 'e4']);
+    expect(list('e4').slice(0, 2)).toEqual(['e4', 'a4']);
+  });
+  test('only the legal one is left when the other is impossible', () => {
+    expect(list('a5', after('e4', 'd5'))).toEqual(['e5']); // e4-e5 can be played, a2-a5 can't
+    expect(list('knight a5', after('e4', 'e6', 'Nf3', 'a6'))).toEqual(['Ne5']);
+  });
+  test('spelling it out settles it', () => {
+    expect(list('echo 4')).toEqual(['e4']);
+    expect(list('alpha four')).toEqual(['a4']);
+    expect(list('a like alpha 4')).toEqual(['a4']);
+    expect(list('E as in elephant 4')).toEqual(['e4']);
+    expect(list('pawn from e2 to e4')).toEqual(['e4']);
+  });
+  test('learns from corrections', () => {
+    expect(list('a4', START, { ae: 2 })[0]).toBe('e4');
+    expect(list('a4', START, { ae: 1, aa: 3 })[0]).toBe('a4');
+  });
+  test('recognises being corrected', () => {
+    expect(parseCorrection('no, I said e4')).toBe('e4');
+    expect(parseCorrection('No no e4')).toBe('e4');
+    expect(parseCorrection('I meant knight f3')).toBe('knight f3');
+    expect(parseCorrection('no, not a4, e4')).toBe('e4');
+    expect(parseCorrection("that's wrong")).toBe('');
+    expect(parseCorrection('knight f3')).toBeNull();
+    expect(parseCorrection('nothing special')).toBeNull();
+    expect(start().history()).toEqual([]);
   });
 });
