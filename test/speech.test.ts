@@ -56,7 +56,7 @@ function setUp(userAgent: string) {
   vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
   vi.stubGlobal('speechSynthesis', {
     getVoices: () => [], cancel: () => { playing = null; },
-    speak: (u: Utterance) => { playing = u; spoken.push(u.text); },
+    speak: (u: Utterance) => { if (u.text.trim()) { playing = u; spoken.push(u.text); } },
   });
   const log = { heard: [] as string[], interrupts: 0, problems: [] as string[], state: 'off' as VoiceState };
   const voice = new Voice({
@@ -76,11 +76,9 @@ const DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64) Chrome';
 
 test('phone: never listens while speaking, then opens a new microphone', () => {
   const { voice, log } = setUp(IPHONE);
-  voice.enable('Hello');
-  expect(Mic.open).toHaveLength(0);
-  expect(log.state).toBe('speaking');
-  finish();
-  expect(Mic.open).toHaveLength(1);
+  voice.enable();
+  expect(Mic.open).toHaveLength(1); // at once, while the tap still counts
+  expect(log.state).toBe('listening');
   const first = Mic.open[0];
   voice.say('My move.');
   expect(Mic.open).toHaveLength(0);
@@ -91,8 +89,7 @@ test('phone: never listens while speaking, then opens a new microphone', () => {
 
 test('waits for a pause, then hands over the whole sentence once', () => {
   const { voice, log } = setUp(IPHONE);
-  voice.enable('Hello');
-  finish();
+  voice.enable();
   const mic = Mic.open[0];
   mic.hear('why did');
   vi.advanceTimersByTime(900);
@@ -109,7 +106,7 @@ test('waits for a pause, then hands over the whole sentence once', () => {
 
 test('a tap cuts the speech off, drops the rest and listens', () => {
   const { voice, log } = setUp(IPHONE);
-  voice.enable('Hello');
+  voice.enable();
   voice.say('One.');
   voice.say('Two.');
   voice.tap();
@@ -117,13 +114,12 @@ test('a tap cuts the speech off, drops the rest and listens', () => {
   expect(log.interrupts).toBe(1);
   expect(Mic.open).toHaveLength(1);
   vi.advanceTimersByTime(20_000);
-  expect(spoken).toEqual(['Hello']);
+  expect(spoken).toEqual(['One.']);
 });
 
 test('Android: closes the microphone after a quiet spell, and a tap opens it', () => {
   const { voice, log } = setUp(ANDROID);
-  voice.enable('Hello');
-  finish();
+  voice.enable();
   for (let i = 0; i < 4 && Mic.open.length; i++) { // Chrome ends each session after some silence
     vi.advanceTimersByTime(5000);
     Mic.open[0].end();
@@ -137,8 +133,7 @@ test('Android: closes the microphone after a quiet spell, and a tap opens it', (
 
 test('Android: takes only the latest of its repeated results, and does not beep before the answer', () => {
   const { voice, log } = setUp(ANDROID);
-  voice.enable('Hello');
-  finish();
+  voice.enable();
   Mic.open[0].hear('is my', 'is my queen safe');
   Mic.open[0].end();
   vi.advanceTimersByTime(3000);
@@ -151,8 +146,7 @@ test('Android: takes only the latest of its repeated results, and does not beep 
 
 test('desktop: talking over it interrupts, its own echo does not', () => {
   const { voice, log } = setUp(DESKTOP);
-  voice.enable('Hello');
-  finish();
+  voice.enable();
   vi.advanceTimersByTime(2000);
   voice.say('Move my knight from g8 to f6.');
   const mic = Mic.open[0];
@@ -172,7 +166,8 @@ test('desktop: talking over it interrupts, its own echo does not', () => {
 
 test('carries on when the browser never reports the end of an utterance', () => {
   const { voice } = setUp(IPHONE);
-  voice.enable('Hello');
+  voice.enable();
+  voice.say('Hello');
   voice.say('Next.');
   vi.advanceTimersByTime(10_000);
   expect(spoken).toEqual(['Hello', 'Next.']);
@@ -180,16 +175,14 @@ test('carries on when the browser never reports the end of an utterance', () => 
 
 test('gives up politely when the microphone is blocked or keeps closing', () => {
   const blocked = setUp(IPHONE);
-  blocked.voice.enable('Hello');
-  finish();
+  blocked.voice.enable();
   Mic.open[0].onerror?.({ error: 'not-allowed' });
   vi.advanceTimersByTime(5000);
   expect(blocked.log.problems[0]).toMatch(/blocked/);
   expect(Mic.open).toHaveLength(0);
 
   const flaky = setUp(IPHONE);
-  flaky.voice.enable('Hello');
-  finish();
+  flaky.voice.enable();
   for (let i = 0; i < 8 && Mic.open.length; i++) { Mic.open[0].end(); vi.advanceTimersByTime(300); }
   expect(flaky.log.problems[0]).toMatch(/keeps closing/);
   expect(Mic.all.length).toBeLessThanOrEqual(5);
@@ -197,24 +190,35 @@ test('gives up politely when the microphone is blocked or keeps closing', () => 
 
 test('never talks over the player, and says it afterwards instead', () => {
   const { voice, log } = setUp(IPHONE);
-  voice.enable('Hello');
-  finish();
+  voice.enable();
   Mic.open[0].hear('i played');
   voice.say('My move.');
-  expect(spoken).toEqual(['Hello']);
+  expect(spoken).toEqual([]);
   Mic.open[0].hear('i played d4');
   vi.advanceTimersByTime(1400);
   expect(log.heard).toEqual(['i played d4']);
-  expect(spoken).toEqual(['Hello', 'My move.']);
+  expect(spoken).toEqual(['My move.']);
+});
+
+test('a refusal after it has worked only means: tap again', () => {
+  const { voice, log } = setUp(IPHONE);
+  voice.enable();
+  Mic.open[0].hear('e4');
+  vi.advanceTimersByTime(1700);
+  Mic.open[0].onerror?.({ error: 'not-allowed' });
+  expect(log.problems).toEqual([]);
+  expect(log.state).toBe('idle');
+  voice.tap();
+  expect(log.state).toBe('listening');
 });
 
 test('switching off silences everything', () => {
   const { voice, log } = setUp(IPHONE);
-  voice.enable('Hello');
+  voice.enable();
   voice.disable();
   voice.say('Not this.');
   vi.advanceTimersByTime(20_000);
-  expect(spoken).toEqual(['Hello']);
+  expect(spoken).toEqual([]);
   expect(Mic.open).toHaveLength(0);
   expect(log.state).toBe('off');
 });

@@ -43,7 +43,7 @@ export function stripEcho(heard: string, spoken: string): string {
 export type VoiceState = 'off' | 'idle' | 'listening' | 'speaking';
 
 // Browsers still ship recognition under a prefix, and TypeScript doesn't know it.
-interface Recognition {
+export interface Recognition {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
@@ -60,8 +60,12 @@ export interface Speaker { speak(text: string): Promise<unknown>; stop(): void }
 export interface VoiceOptions {
   /** Asked before each sentence; undefined means use the browser's voice. */
   speaker?(): Speaker | undefined;
-  /** What to tell the player when the microphone isn't allowed. */
-  blocked?: string;
+  /** Another way to listen than the browser's own; null means there is none. */
+  recogniser?(): (new () => Recognition) | null | undefined;
+  /** True if the microphone may only be opened by a tap, every time. */
+  needsTap?(): boolean;
+  /** The microphone isn't allowed. Without this, a message goes to onProblem. */
+  onBlocked?(): void;
   onState(state: VoiceState): void;
   /** Words as they come in, to show that something is being heard. */
   onHearing(text: string): void;
@@ -94,7 +98,7 @@ const ANDROID_WINDOW_MS = 12_000;
 export class Voice {
   /** Keep listening while speaking, so the player can cut in by voice. Needs a browser that can do both. */
   bargeIn = !isIOS() && !isAndroid();
-  readonly canListen = !!recognizer();
+  get canListen(): boolean { return !!this.recogniser(); }
 
   private on = false;
   private queue: string[] = [];
@@ -110,18 +114,35 @@ export class Voice {
   private openUntil = 0;
   private cancelled = 0;
 
+  /** The microphone has worked before, so a refusal only means "not without a tap". */
+  private worked = false;
+
   constructor(private opt: VoiceOptions) {}
+
+  private recogniser(): (new () => Recognition) | null | undefined {
+    const own = this.opt.recogniser?.();
+    return own === undefined ? recognizer() : own;
+  }
 
   get enabled(): boolean { return this.on; }
   get speaking(): boolean { return this.utterance !== null; }
   /** The player is in the middle of a sentence. */
   get playerTalking(): boolean { return this.heard !== ''; }
 
-  /** Must be called from a tap: phones only allow sound and microphone after one. */
-  enable(greeting: string): void {
+  /**
+   * Must be called from a tap, and opens the microphone at once: browsers refuse
+   * it if anything, such as a spoken greeting, comes between the tap and it.
+   */
+  enable(): void {
     this.on = true;
     this.failures = 0;
-    this.say(greeting);
+    // Phones also want a tap before the first sound; this silent one is it.
+    if (!this.opt.speaker?.()) {
+      const silent = new SpeechSynthesisUtterance(' ');
+      silent.volume = 0;
+      speechSynthesis.speak(silent);
+    }
+    this.listen(true);
   }
 
   disable(): void {
@@ -160,7 +181,7 @@ export class Voice {
       this.opt.onInterrupt();
     }
     this.failures = 0;
-    this.listen();
+    this.listen(true);
   }
 
   /** Goes back to listening when there is nothing to say in reply. */
@@ -231,28 +252,31 @@ export class Voice {
 
   private keepOpen(): void { this.openUntil = isAndroid() ? Date.now() + ANDROID_WINDOW_MS : Infinity; }
 
-  private listen(): void {
+  private listen(tapped = false): void {
     this.keepOpen();
-    this.openMic();
+    this.openMic(tapped);
   }
 
-  private openMic(): void {
+  private openMic(tapped = false): void {
     clearTimeout(this.restart);
-    const Recogniser = recognizer();
-    if (!this.on || this.mic || !Recogniser || document.hidden) return this.report();
+    const Recogniser = this.recogniser();
+    if (!this.on || this.mic || !Recogniser || document.hidden || (this.opt.needsTap?.() && !tapped)) return this.report();
     const mic = new Recogniser();
     mic.lang = 'en-US';
     mic.interimResults = true;
     mic.continuous = !isAndroid(); // Android repeats itself in continuous mode
     mic.onresult = e => {
       if (this.mic !== mic) return;
+      this.worked = true;
       const all = Array.from(e.results, r => r[0].transcript);
       this.hearing((isAndroid() ? all.at(-1)! : all.join(' ')).replace(/\s+/g, ' '));
     };
     mic.onerror = e => {
       if (this.mic !== mic) return;
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        this.stopListening(this.opt.blocked ?? 'The microphone is blocked. Allow it for this page in your browser settings. I’ll keep talking.');
+if (this.worked) this.stopListening(''); // the next tap opens it again
+        else if (this.opt.onBlocked) { this.stopListening(''); this.opt.onBlocked(); }
+        else this.stopListening('The microphone is blocked. Allow it for this page in your browser settings. I’ll keep talking.');
       } else if (e.error === 'audio-capture') this.stopListening('No microphone found. I’ll keep talking.');
       else if (e.error === 'network') this.stopListening('Speech recognition needs an internet connection. Tap Talk to try again.');
     };
@@ -280,7 +304,7 @@ export class Voice {
     this.openUntil = 0;
     this.closeMic();
     this.report();
-    this.opt.onProblem(message);
+    if (message) this.opt.onProblem(message);
     if (this.queue.length && !this.utterance) this.next();
   }
 

@@ -4,6 +4,7 @@ import { Engine, workerPort } from '../src/engine';
 import { compare, gameFrom, toReading, type Reading } from '../src/look';
 import { judge, LEVELS, shortlist, type Level } from '../src/opponent';
 import { takeSentences, Voice } from '../src/speech';
+import { dictationRecogniser } from './listen';
 import { parseCommand, parseSpokenMove, soundsLikeMove, type Command } from '../src/spoken';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -36,7 +37,11 @@ function load(): void {
 
 let sample: Sample | null = null;
 let tts: Tts | null = null;
+let dictation: Dictation | null = null;
+let permissions: Permissions | null = null;
 const ready = Promise.all([
+  window.claude?.use('dictation').then(d => { dictation = d; }).catch(() => {}),
+  window.claude?.use('permissions').then(p => { permissions = p; }).catch(() => {}),
   window.claude?.use('sample').then(s => { sample = s; }).catch(() => {}),
   window.claude?.use('tts').then(t => { tts = t; }).catch(() => {}),
 ]);
@@ -99,39 +104,100 @@ function say(text: string): void {
   voice.say(text);
 }
 
+/**
+ * How the player talks: the browser's recogniser, else Claude's dictation, else
+ * the microphone key on their own keyboard, which works everywhere.
+ */
+type Ears = 'browser' | 'dictation' | 'keyboard';
+const hasRecogniser = 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
+let ears: Ears = hasRecogniser ? 'browser' : 'keyboard';
+let refusals = 0;
+let Dictating: ReturnType<typeof dictationRecogniser> | null = null;
+
+function fallBack(): void {
+  ears = dictation && ears === 'browser' ? 'dictation' : 'keyboard';
+  if (dictation && !Dictating) Dictating = dictationRecogniser(dictation);
+  $('mic-label').textContent = LABELS.off;
+}
+async function findEars(): Promise<void> {
+  await ready;
+  const state = await Promise.resolve(permissions?.state('speech')).catch(() => undefined);
+  if (state === 'unavailable' || !hasRecogniser) {
+    ears = 'browser';
+    fallBack();
+  }
+  micLabel();
+}
+
 const LABELS = { off: 'Start talking', idle: 'Tap to talk', listening: 'Listening', speaking: 'Tap to stop me' };
 const voice = new Voice({
-  speaker: () => tts ? { speak: t => tts!.speak(t, { language: 'en' }), stop: () => { try { tts!.stop(); } catch { /* nothing playing */ } } } : undefined,
-  blocked: 'I can’t hear you. If you just allowed the microphone, tap again. In the Claude app, open this page in Safari or Chrome instead, or type below (your keyboard has a microphone too).',
+  recogniser: () => (ears === 'browser' ? undefined : ears === 'dictation' ? Dictating : null),
+  needsTap: () => ears === 'dictation',
+  // Claude's voice waits until its ears are closed.
+  speaker: () => tts ? { speak: async t => { if (dictation?.active()) await dictation.stop().catch(() => {}); return tts!.speak(t, { language: 'en' }); }, stop: () => { try { tts!.stop(); } catch { /* nothing playing */ } } } : undefined,
+  onBlocked: () => {
+    refusals++;
+    // The first refusal is often just the moment the player was allowing it.
+    if (ears === 'browser' && refusals < 2 && !dictation) return notice('If you just allowed the microphone, tap the button once more.');
+    fallBack();
+    notice(ears === 'dictation' ? 'Tap once more. I’ll listen another way.' : 'This page can’t use the microphone here. Tap the button and use the microphone key on your keyboard. For hands-free talking, open this page in Safari or Chrome instead of the Claude app.');
+    voice.disable();
+  },
   onState: s => {
     $('mic').dataset.state = s;
-    $('mic-label').textContent = !voice.canListen && s === 'idle' ? 'Say it again' : LABELS[s];
+    micLabel();
   },
   onHearing: t => { $('heard').textContent = `“${t}”`; },
-  onHeard: hear,
+  onHeard: t => { try { sessionStorage.removeItem('asked'); } catch { /* fine */ } hear(t); },
   onInterrupt: drop,
   onProblem: notice,
 });
 
+function micLabel(): void {
+  const s = $('mic').dataset.state as keyof typeof LABELS;
+  $('mic-label').textContent = ears === 'keyboard' && s !== 'speaking' ? 'Talk with keyboard' : LABELS[s];
+}
+
+const box = $<HTMLInputElement>('text');
 $('mic').onclick = () => {
   notice('');
-  if (!voice.enabled) {
-    if (!voice.canListen) notice('This browser can’t listen. Use Safari or Chrome, or type below. I’ll still talk.');
-    const fresh = !chess.history().length;
-    voice.enable(chess.isGameOver() ? 'Say new game when you’re ready.' : !myTurn() ? 'Let’s go.' : fresh ? 'Hi! Let’s play. What’s your first move?' : 'I’m listening. Your move.');
+  if (ears === 'keyboard') {
+    if (!voice.enabled) voice.enable(); // so that Claude's side is still spoken
+    if (voice.speaking) voice.tap();
+    show('Tap the microphone key on your keyboard and say your move.');
+    box.focus();
     return;
   }
-  if (!voice.canListen && !voice.speaking) return voice.say(lastSaid);
+  if (!voice.enabled) {
+    try { sessionStorage.setItem('asked', String(Date.now())); } catch { /* fine */ }
+    voice.enable();
+    if (myTurn() && !chess.history().length) show('I’m listening. Say your first move.');
+    return;
+  }
   voice.tap();
 };
 document.addEventListener('visibilitychange', () => voice.visibility());
 
 $<HTMLFormElement>('type').onsubmit = e => {
   e.preventDefault();
-  const box = $<HTMLInputElement>('text');
+  clearTimeout(pause);
   const text = box.value.trim();
   box.value = '';
   if (text) hear(text);
+};
+
+// Words dictated with the keyboard's microphone key arrive in bursts; send them
+// by themselves once they stop, if they are a whole phrase, move or order.
+let pause = 0;
+box.oninput = e => {
+  clearTimeout(pause);
+  const how = e as InputEvent;
+  const phrase = how.inputType === 'insertDictationResult' || (how.data ?? '').trim().includes(' ');
+  if (ears !== 'keyboard') return;
+  pause = window.setTimeout(() => {
+    const complete = (myTurn() && parseSpokenMove(box.value, chess)) || parseCommand(box.value);
+    if (box.value.trim() && (phrase || complete)) $<HTMLFormElement>('type').requestSubmit();
+  }, 1500);
 };
 
 // ---------- understanding ----------
@@ -593,4 +659,8 @@ load();
 render();
 if (chess.history().length && myTurn()) show('Welcome back. Your game is still here.');
 if (!myTurn()) reply();
-void ready;
+void findEars();
+// Allowing the microphone reloads the page; say what to do next.
+try {
+  if (Date.now() - Number(sessionStorage.getItem('asked')) < 60_000) notice('Ready. Tap the button to talk.');
+} catch { /* fine */ }

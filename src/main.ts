@@ -434,7 +434,9 @@ function voiceOn(): void {
   const hello = !voice.canListen ? 'Voice is on. This browser can’t listen, but I’ll read my moves aloud.'
     : settings.key ? 'Hi! I can hear you now.' : 'Voice is on. I’ll read my moves aloud.';
   if (!voice.canListen) notice('This browser can’t listen. Use Chrome or Safari to talk to Claude.');
-  voice.enable(`${hello} ${tracker ? turnMessage() : ''}`);
+  voice.enable();
+  $('say').textContent = hello;
+  if (!voice.canListen) announce(`${hello} ${tracker ? turnMessage() : ''}`);
 }
 
 $('talk-now').onclick = () => {
