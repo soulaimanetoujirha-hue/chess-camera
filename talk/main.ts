@@ -4,7 +4,7 @@ import { Engine, workerPort } from '../src/engine';
 import { compare, gameFrom, toReading, type Reading } from '../src/look';
 import { judge, LEVELS, shortlist, type Level } from '../src/opponent';
 import { takeSentences, Voice } from '../src/speech';
-import { dictationRecogniser } from './listen';
+import { openEars } from './listen';
 import { parseCommand, parseSpokenMove, soundsLikeMove, type Command } from '../src/spoken';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -105,42 +105,48 @@ function say(text: string): void {
 }
 
 /**
- * How the player talks: the browser's recogniser, else Claude's dictation, else
- * the microphone key on their own keyboard, which works everywhere.
+ * How the player talks: Claude's dictation, which stays on for the whole game;
+ * else the browser's recogniser; else the microphone key on their own keyboard.
  */
-type Ears = 'browser' | 'dictation' | 'keyboard';
-const hasRecogniser = 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
+type Ears = 'dictation' | 'browser' | 'keyboard';
+let hasRecogniser = 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
 let ears: Ears = hasRecogniser ? 'browser' : 'keyboard';
 let refusals = 0;
-let Dictating: ReturnType<typeof dictationRecogniser> | null = null;
+let open: ReturnType<typeof openEars> | null = null;
 
 function fallBack(): void {
-  ears = dictation && ears === 'browser' ? 'dictation' : 'keyboard';
-  if (dictation && !Dictating) Dictating = dictationRecogniser(dictation);
-  $('mic-label').textContent = LABELS.off;
+  ears = ears === 'dictation' && hasRecogniser ? 'browser' : 'keyboard';
+  micLabel();
 }
 async function findEars(): Promise<void> {
   await ready;
-  const state = await Promise.resolve(permissions?.state('speech')).catch(() => undefined);
-  if (state === 'unavailable' || !hasRecogniser) {
-    ears = 'browser';
-    fallBack();
-  }
+  if (await Promise.resolve(permissions?.state('speech')).catch(() => undefined) === 'unavailable') hasRecogniser = false;
+  if (voice.enabled) return; // already talking; don't change horses
+  if (dictation) {
+    ears = 'dictation';
+    // While Claude speaks its own voice is ignored, but "stop" still works.
+    open = openEars(dictation, text => {
+      if (voice.speaking && /\b(stop|wait|hold on|be quiet|shut up)\b/i.test(text) && !/\b(stop|wait|hold on|quiet)\b/i.test($('say').textContent!)) voice.tap();
+    });
+  } else ears = hasRecogniser ? 'browser' : 'keyboard';
   micLabel();
 }
 
-const LABELS = { off: 'Start talking', idle: 'Tap to talk', listening: 'Listening', speaking: 'Tap to stop me' };
+const LABELS = { off: 'Start talking', idle: 'Tap to talk', listening: 'Listening', speaking: 'Speaking' };
 const voice = new Voice({
-  recogniser: () => (ears === 'browser' ? undefined : ears === 'dictation' ? Dictating : null),
-  needsTap: () => ears === 'dictation',
-  // Claude's voice waits until its ears are closed.
-  speaker: () => tts ? { speak: async t => { if (dictation?.active()) await dictation.stop().catch(() => {}); return tts!.speak(t, { language: 'en' }); }, stop: () => { try { tts!.stop(); } catch { /* nothing playing */ } } } : undefined,
+  recogniser: () => (ears === 'browser' ? undefined : ears === 'dictation' ? open!.Recogniser : null),
+  needsTap: () => ears === 'dictation' && !dictation!.active(),
+  alwaysOpen: true,
+  echoes: () => ears === 'dictation',
+  // Claude's voice can't play while dictation is on, and stopping that would cost
+  // the player a tap each time. So then the browser's voice speaks.
+  speaker: () => tts && ears !== 'dictation' ? { speak: t => tts!.speak(t, { language: 'en' }), stop: () => { try { tts!.stop(); } catch { /* nothing playing */ } } } : undefined,
   onBlocked: () => {
     refusals++;
     // The first refusal is often just the moment the player was allowing it.
-    if (ears === 'browser' && refusals < 2 && !dictation) return notice('If you just allowed the microphone, tap the button once more.');
+    if (ears === 'browser' && refusals < 2) return notice('If you just allowed the microphone, tap the button once more.');
     fallBack();
-    notice(ears === 'dictation' ? 'Tap once more. I’ll listen another way.' : 'This page can’t use the microphone here. Tap the button and use the microphone key on your keyboard. For hands-free talking, open this page in Safari or Chrome instead of the Claude app.');
+    notice(ears === 'browser' ? 'Tap once more. I’ll listen another way.' : 'This page can’t use the microphone here. Tap the button and use the microphone key on your keyboard. For hands-free talking, open this page in Safari or Chrome instead of the Claude app.');
     voice.disable();
   },
   onState: s => {
@@ -173,6 +179,13 @@ $('mic').onclick = () => {
     voice.enable();
     if (myTurn() && !chess.history().length) show('I’m listening. Say your first move.');
     return;
+  }
+  // Once it's on it stays on; tapping while it listens is how to pause it.
+  if ($('mic').dataset.state === 'listening') {
+    voice.disable();
+    open?.close();
+    $('heard').textContent = '';
+    return show('Paused. Tap to talk again.');
   }
   voice.tap();
 };

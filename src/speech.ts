@@ -64,6 +64,10 @@ export interface VoiceOptions {
   recogniser?(): (new () => Recognition) | null | undefined;
   /** True if the microphone may only be opened by a tap, every time. */
   needsTap?(): boolean;
+  /** Never close the microphone just because it has been quiet for a while. */
+  alwaysOpen?: boolean;
+  /** The microphone may still be delivering our own voice just after we stop speaking. */
+  echoes?(): boolean;
   /** The microphone isn't allowed. Without this, a message goes to onProblem. */
   onBlocked?(): void;
   onState(state: VoiceState): void;
@@ -116,6 +120,7 @@ export class Voice {
 
   /** The microphone has worked before, so a refusal only means "not without a tap". */
   private worked = false;
+  private retries = 0;
 
   constructor(private opt: VoiceOptions) {}
 
@@ -180,7 +185,7 @@ export class Voice {
       this.hush();
       this.opt.onInterrupt();
     }
-    this.failures = 0;
+    this.failures = this.retries = 0;
     this.listen(true);
   }
 
@@ -250,7 +255,7 @@ export class Voice {
     this.watchdog = window.setTimeout(() => { this.silence(); done(); }, length + wait + (speaker ? 12_000 : 0));
   }
 
-  private keepOpen(): void { this.openUntil = isAndroid() ? Date.now() + ANDROID_WINDOW_MS : Infinity; }
+  private keepOpen(): void { this.openUntil = isAndroid() && !this.opt.alwaysOpen ? Date.now() + ANDROID_WINDOW_MS : Infinity; }
 
   private listen(tapped = false): void {
     this.keepOpen();
@@ -268,13 +273,14 @@ export class Voice {
     mic.onresult = e => {
       if (this.mic !== mic) return;
       this.worked = true;
+      this.retries = 0;
       const all = Array.from(e.results, r => r[0].transcript);
       this.hearing((isAndroid() ? all.at(-1)! : all.join(' ')).replace(/\s+/g, ' '));
     };
     mic.onerror = e => {
       if (this.mic !== mic) return;
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-if (this.worked) this.stopListening(''); // the next tap opens it again
+if (this.worked) this.retry();
         else if (this.opt.onBlocked) { this.stopListening(''); this.opt.onBlocked(); }
         else this.stopListening('The microphone is blocked. Allow it for this page in your browser settings. I’ll keep talking.');
       } else if (e.error === 'audio-capture') this.stopListening('No microphone found. I’ll keep talking.');
@@ -300,6 +306,14 @@ if (this.worked) this.stopListening(''); // the next tap opens it again
     this.report();
   }
 
+  /** Refused although it worked before: try again by itself, then wait for a tap. */
+  private retry(): void {
+    this.closeMic();
+    if (++this.retries > 3) { this.openUntil = 0; return this.report(); }
+    this.restart = window.setTimeout(() => { if (this.bargeIn || !this.speaking) this.openMic(); }, 1200);
+    this.report();
+  }
+
   private stopListening(message: string): void {
     this.openUntil = 0;
     this.closeMic();
@@ -321,7 +335,8 @@ if (this.worked) this.stopListening(''); // the next tap opens it again
 
   private hearing(raw: string): void {
     // Only what was said since this microphone session began can be in it.
-    const own = this.bargeIn ? this.recent.filter(r => r.until > this.micStarted).map(r => r.text).join(' ') : '';
+    const tail = this.opt.echoes?.() && Date.now() < this.micStarted + 3000;
+    const own = this.bargeIn || tail ? this.recent.filter(r => r.until > this.micStarted).map(r => r.text).join(' ') : '';
     const text = stripEcho(raw, own);
     if (!text) return;
     if (this.speaking) {
