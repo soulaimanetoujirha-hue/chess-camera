@@ -82,13 +82,16 @@ export class Tracker {
   /** True after an undo, until the pieces have been put back. */
   get waiting(): boolean { return this.undone.length > 0; }
 
+  /** True when the board, at rest, doesn't look like the current position. */
+  changed = false;
+
   push(frame: Frame, now: number): Status {
     const view = warp(frame, this.h);
     const moving = !this.previous || isMotion(this.previous, view);
     this.previous = view;
     if (moving) {
       if (this.puzzled && this.settled) this.bumped = this.settled;
-      this.puzzled = false;
+      this.puzzled = this.changed = false;
       this.lastMotion = now;
       this.settled = null;
       this.verdict.key = '';
@@ -113,6 +116,7 @@ export class Tracker {
     const reference = this.views[this.views.length - 1];
     const change = changeMap(reference, view);
     const amount = total(change);
+    this.changed = amount >= MIN_CHANGE && !this.undone.length;
     if (amount < MIN_CHANGE) {
       // Follow slow daylight changes.
       for (let i = 0; i < view.length; i++) reference[i] += (view[i] - reference[i]) * 0.05;
@@ -220,6 +224,7 @@ export class Tracker {
     const { from, to, promotion } = move;
     const played = this.chess.move({ from, to, promotion });
     this.expected = null;
+    this.changed = false;
     if (this.still) this.views.push(this.still.slice());
     if (this.views.length > MAX_VIEWS) this.views.shift();
     this.undone = [];

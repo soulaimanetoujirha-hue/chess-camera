@@ -404,7 +404,6 @@ function instruct(m: Move): string {
 let lastSpoken = ''; // for "say that again"
 let lastWarning = ''; // so a problem on the board is said once, not at every glance
 let chatting: AbortController | null = null;
-let puzzled = false; // the camera sees a change it can't read
 
 const LABELS = { off: 'Turn voice on', idle: 'Tap to talk', listening: 'Listening…', speaking: 'Tap to interrupt' };
 
@@ -464,7 +463,9 @@ function announce(text: string): void {
 function warn(key: string, text: string): void {
   if (key === lastWarning) return;
   lastWarning = key;
-  if (text) announce(text);
+  // If they are already talking, it is probably about this; the screen shows it too.
+  if (voice.playerTalking) lastSpoken = text;
+  else announce(text);
 }
 
 function heard(text: string): void {
@@ -503,7 +504,7 @@ async function chat(text: string): Promise<void> {
     const copy = new Chess();
     copy.loadPgn(chess.pgn());
     const action = await chatWithClaude(settings.key, {
-      chess: copy, lines, puzzled, text, talk: earlier, pending: answer()?.move,
+      chess: copy, lines, puzzled: tracker!.changed, text, talk: earlier, pending: answer()?.move,
       side: versus() ? (settings.side === 'w' ? 'b' : 'w') : undefined,
       lost: judge(before, lines),
       better: before.length ? toSan(last!.before, before[0].moves.slice(0, 1))[0] : undefined,
@@ -527,10 +528,9 @@ async function chat(text: string): Promise<void> {
       voice.resume();
     } else if (action.kind === 'take_back') undo();
     else if (answer() && answer()!.move.lan !== action.move.lan) announce(instruct(answer()!.move));
-    else if (puzzled) {
+    else if (tracker.changed) {
       tracker.play(action.move);
-      puzzled = false;
-      refresh();
+          refresh();
       if (!computersTurn()) announce(`Got it, ${describe(action.move)}.`);
     } else announce('I don’t see that on the board yet. Make the move and take your hand away.');
   } catch (e) {
@@ -660,7 +660,6 @@ function say(message: string): void {
 }
 
 function show(s: Status): void {
-  puzzled = s.kind === 'partial' || s.kind === 'unsure' || s.kind === 'different';
   if (s.kind === 'ready') lastWarning = '';
   switch (s.kind) {
     case 'move':
@@ -782,7 +781,6 @@ $('new').onclick = () => {
   chatting?.abort();
   chatting = null;
   voice.hush();
-  puzzled = false;
   lastSpoken = lastWarning = $('heard').textContent = '';
   tracker = null;
   fresh = true;

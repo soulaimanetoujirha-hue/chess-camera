@@ -195,6 +195,19 @@ test('gives up politely when the microphone is blocked or keeps closing', () => 
   expect(Mic.all.length).toBeLessThanOrEqual(5);
 });
 
+test('never talks over the player, and says it afterwards instead', () => {
+  const { voice, log } = setUp(IPHONE);
+  voice.enable('Hello');
+  finish();
+  Mic.open[0].hear('i played');
+  voice.say('My move.');
+  expect(spoken).toEqual(['Hello']);
+  Mic.open[0].hear('i played d4');
+  vi.advanceTimersByTime(1400);
+  expect(log.heard).toEqual(['i played d4']);
+  expect(spoken).toEqual(['Hello', 'My move.']);
+});
+
 test('switching off silences everything', () => {
   const { voice, log } = setUp(IPHONE);
   voice.enable('Hello');

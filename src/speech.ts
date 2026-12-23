@@ -106,7 +106,9 @@ export class Voice {
   constructor(private opt: VoiceOptions) {}
 
   get enabled(): boolean { return this.on; }
-  get speaking(): boolean { return this.utterance !== null || this.queue.length > 0; }
+  get speaking(): boolean { return this.utterance !== null; }
+  /** The player is in the middle of a sentence. */
+  get playerTalking(): boolean { return this.heard !== ''; }
 
   /** Must be called from a tap: phones only allow sound and microphone after one. */
   enable(greeting: string): void {
@@ -122,7 +124,7 @@ export class Voice {
     this.report();
   }
 
-  /** Adds something to say, after whatever is being said now. */
+  /** Adds something to say, after whatever is being said now, by us or by the player. */
   say(text: string): void {
     const t = speakable(text);
     if (!this.on || !t) return;
@@ -161,6 +163,8 @@ export class Voice {
   }
 
   private next(): void {
+    // Never talk over the player; flush() continues once they are done.
+    if (this.playerTalking) { this.utterance = null; return; }
     const text = this.queue.shift();
     if (!text) {
       this.utterance = null;
@@ -259,6 +263,7 @@ export class Voice {
     this.closeMic();
     this.report();
     this.opt.onProblem(message);
+    if (this.queue.length && !this.utterance) this.next();
   }
 
   private closeMic(): void {
@@ -305,6 +310,7 @@ export class Voice {
     }
     this.report();
     this.opt.onHeard(text);
+    if (this.queue.length && !this.utterance) this.next();
   }
 
   /** Call when the page is hidden or shown again. */
