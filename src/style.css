@@ -67,12 +67,20 @@ body[data-step=intro] #talk, body[data-setup] #talk, body[data-step=play] #talk 
 #talk p { font-size: 15px; color: var(--soft); margin-bottom: 12px; }
 #talk label { display: grid; gap: 4px; margin-bottom: 12px; }
 #talk input { font: inherit; font-size: 16px; width: 100%; min-height: 46px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; }
+#talk label.check { display: flex; align-items: start; gap: 10px; margin-top: 16px; font-size: 15px; }
+#talk label.check input { width: 22px; min-height: 22px; flex: none; margin: 0; }
 a { color: inherit; }
 
 [data-for] { display: none; }
 body[data-step=intro] [data-for=intro], body[data-step=corners] [data-for=corners],
 body[data-step=check] [data-for=check] { display: flex; }
 body[data-step=play] .row[data-for=play] { display: grid; grid-template-columns: 1fr 1fr; }
+body[data-step=play] .row.voice { display: flex; }
+#talk-now { flex: 3; min-height: 60px; font-size: 18px; }
+#talk-now[data-state=listening] { background: var(--mark); color: #12241b; border-color: var(--mark); }
+#voice-off { flex: 1; }
+#heard { margin-top: 14px; color: var(--soft); font-style: italic; }
+#heard:empty { display: none; }
 body[data-playing] #game { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; margin-top: 18px; align-items: start; }
 
 #board { display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1; border-radius: 6px; overflow: hidden; }

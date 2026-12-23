@@ -1,0 +1,329 @@
+/** Text as it should be spoken: "e4" becomes "E 4", so it isn't read as a word. */
+export function speakable(text: string): string {
+  return text
+    .replace(/[*_`#]/g, '')
+    .replace(/\b([a-h])([1-8])\b/g, (_, f: string, r: string) => `${f.toUpperCase()} ${r}`)
+    .replace(/\s*[–—]\s*/g, ', ')
+    .trim();
+}
+
+/** Cuts complete sentences off the front of a growing text; the rest stays for later. */
+export function takeSentences(text: string): { ready: string[]; rest: string } {
+  const ready: string[] = [];
+  let rest = text;
+  for (let m; (m = rest.match(/^\s*(.+?[.!?…]+["”’)]*)\s+(?=\S)/s)); rest = rest.slice(m[0].length)) ready.push(m[1]);
+  return { ready, rest };
+}
+
+const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\b([a-h]) ([1-8])\b/g, '$1$2').split(/\s+/).filter(Boolean);
+
+/**
+ * Removes our own voice from what the microphone heard: runs of three or more
+ * words that were just spoken, or everything if nothing else is left.
+ */
+export function stripEcho(heard: string, spoken: string): string {
+  const a = words(heard), b = words(spoken);
+  if (!b.length) return heard.trim();
+  const own = new Set(b);
+  if (a.every(w => own.has(w))) return '';
+  const kept: string[] = [];
+  for (let i = 0; i < a.length;) {
+    let run = 0;
+    for (let j = 0; j < b.length; j++) {
+      let k = 0;
+      while (i + k < a.length && j + k < b.length && a[i + k] === b[j + k]) k++;
+      run = Math.max(run, k);
+    }
+    if (run >= 3) i += run;
+    else kept.push(a[i++]);
+  }
+  return kept.join(' ');
+}
+
+export type VoiceState = 'off' | 'idle' | 'listening' | 'speaking';
+
+// Browsers still ship recognition under a prefix, and TypeScript doesn't know it.
+interface Recognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  abort(): void;
+}
+
+export interface VoiceOptions {
+  onState(state: VoiceState): void;
+  /** Words as they come in, to show that something is being heard. */
+  onHearing(text: string): void;
+  /** Something complete was said to us. */
+  onHeard(text: string): void;
+  /** Speech started while we were talking; whatever we were saying is dropped. */
+  onInterrupt(): void;
+  onProblem(message: string): void;
+}
+
+export const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+export const isAndroid = () => /Android/.test(navigator.userAgent);
+
+const recognizer = (): (new () => Recognition) | undefined => {
+  const w = window as unknown as Record<string, new () => Recognition>;
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition;
+};
+
+/** Silence after the last word that means "your turn". */
+const PAUSE_MS = 1300;
+/** How long after we stop talking our own voice can still turn up in what is heard. */
+const ECHO_MS = 1500;
+/** Android beeps each time the microphone opens, so there it closes again after this much quiet. */
+const ANDROID_WINDOW_MS = 12_000;
+
+/**
+ * A spoken conversation with the browser's own speech tools: speaks what it is
+ * given, and listens whenever it isn't speaking.
+ */
+export class Voice {
+  /** Keep listening while speaking, so the player can cut in by voice. Needs a browser that can do both. */
+  bargeIn = !isIOS() && !isAndroid();
+  readonly canListen = !!recognizer();
+
+  private on = false;
+  private queue: string[] = [];
+  private utterance: SpeechSynthesisUtterance | null = null; // kept, or some browsers drop it mid-sentence
+  private watchdog = 0;
+  private recent: { text: string; until: number }[] = [];
+  private mic: Recognition | null = null;
+  private micStarted = 0;
+  private failures = 0;
+  private restart = 0;
+  private pause = 0;
+  private heard = '';
+  private openUntil = 0;
+  private cancelled = 0;
+
+  constructor(private opt: VoiceOptions) {}
+
+  get enabled(): boolean { return this.on; }
+  get speaking(): boolean { return this.utterance !== null || this.queue.length > 0; }
+
+  /** Must be called from a tap: phones only allow sound and microphone after one. */
+  enable(greeting: string): void {
+    this.on = true;
+    this.failures = 0;
+    this.say(greeting);
+  }
+
+  disable(): void {
+    this.on = false;
+    this.hush();
+    this.closeMic();
+    this.report();
+  }
+
+  /** Adds something to say, after whatever is being said now. */
+  say(text: string): void {
+    const t = speakable(text);
+    if (!this.on || !t) return;
+    this.queue.push(t);
+    if (!this.utterance) this.next();
+  }
+
+  /** Stops talking at once and forgets the rest. */
+  hush(): void {
+    this.queue = [];
+    clearTimeout(this.watchdog);
+    const soon = Date.now() + ECHO_MS;
+    for (const r of this.recent) r.until = Math.min(r.until, soon);
+    if (this.utterance) {
+      this.utterance.onend = this.utterance.onerror = null;
+      this.utterance = null;
+      speechSynthesis.cancel();
+      this.cancelled = Date.now();
+    }
+  }
+
+  /** The talk button: cuts us off if we're talking, and opens the microphone. */
+  tap(): void {
+    if (!this.on) return;
+    if (this.speaking) {
+      this.hush();
+      this.opt.onInterrupt();
+    }
+    this.failures = 0;
+    this.listen();
+  }
+
+  /** Goes back to listening when there is nothing to say in reply. */
+  resume(): void {
+    if (this.on && !this.speaking && !this.mic) this.listen();
+  }
+
+  private next(): void {
+    const text = this.queue.shift();
+    if (!text) {
+      this.utterance = null;
+      // A fresh recogniser every time: iPhones go deaf after playing sound.
+      if (!this.mic) this.listen();
+      else {
+        this.keepOpen();
+        // Then start clean, so our own words don't linger in what is heard.
+        clearTimeout(this.restart);
+        this.restart = window.setTimeout(() => {
+          if (this.heard || this.speaking || !this.mic) return;
+          this.closeMic();
+          this.openMic();
+        }, ECHO_MS);
+      }
+      this.report();
+      return;
+    }
+    if (this.bargeIn) { if (!this.mic) this.listen(); }
+    else this.closeMic();
+
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    const voice = pickVoice();
+    if (voice) u.voice = voice;
+    const length = 2500 + text.length * 110;
+    const entry = { text, until: Infinity };
+    this.recent = [...this.recent.filter(r => r.until > Math.min(Date.now(), this.micStarted)), entry];
+    const done = () => {
+      if (this.utterance !== u) return;
+      clearTimeout(this.watchdog);
+      entry.until = Date.now() + ECHO_MS;
+      this.next();
+    };
+    u.onend = u.onerror = done;
+    this.utterance = u;
+    this.report();
+    // Browsers can lose an utterance that starts right after a cancel.
+    const wait = Math.max(0, 150 - (Date.now() - this.cancelled));
+    const start = () => { if (this.utterance === u) speechSynthesis.speak(u); };
+    if (wait) setTimeout(start, wait);
+    else start();
+    // ...and sometimes never say that they finished.
+    this.watchdog = window.setTimeout(() => { speechSynthesis.cancel(); this.cancelled = Date.now(); done(); }, length + wait);
+  }
+
+  private keepOpen(): void { this.openUntil = isAndroid() ? Date.now() + ANDROID_WINDOW_MS : Infinity; }
+
+  private listen(): void {
+    this.keepOpen();
+    this.openMic();
+  }
+
+  private openMic(): void {
+    clearTimeout(this.restart);
+    const Recogniser = recognizer();
+    if (!this.on || this.mic || !Recogniser || document.hidden) return this.report();
+    const mic = new Recogniser();
+    mic.lang = 'en-US';
+    mic.interimResults = true;
+    mic.continuous = !isAndroid(); // Android repeats itself in continuous mode
+    mic.onresult = e => {
+      if (this.mic !== mic) return;
+      const all = Array.from(e.results, r => r[0].transcript);
+      this.hearing((isAndroid() ? all.at(-1)! : all.join(' ')).replace(/\s+/g, ' '));
+    };
+    mic.onerror = e => {
+      if (this.mic !== mic) return;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        this.stopListening('The microphone is blocked. Allow it for this page in your browser settings. I’ll keep talking.');
+      } else if (e.error === 'audio-capture') this.stopListening('No microphone found. I’ll keep talking.');
+      else if (e.error === 'network') this.stopListening('Speech recognition needs an internet connection. Tap Talk to try again.');
+    };
+    mic.onend = () => {
+      if (this.mic !== mic) return;
+      this.mic = null;
+      const said = !!this.heard;
+      this.flush();
+      // Ending at once, again and again, means it isn't going to work.
+      this.failures = Date.now() - this.micStarted < 700 ? this.failures + 1 : 0;
+      if (this.failures >= 5) return this.stopListening('Your browser keeps closing the microphone. Tap Talk to try again.');
+      if (this.on && Date.now() < this.openUntil && (this.bargeIn || !this.speaking) && !(said && isAndroid())) {
+        this.restart = window.setTimeout(() => this.openMic(), 300);
+      }
+      this.report();
+    };
+    this.mic = mic;
+    this.micStarted = Date.now();
+    this.heard = '';
+    try { mic.start(); } catch { this.mic = null; }
+    this.report();
+  }
+
+  private stopListening(message: string): void {
+    this.openUntil = 0;
+    this.closeMic();
+    this.report();
+    this.opt.onProblem(message);
+  }
+
+  private closeMic(): void {
+    clearTimeout(this.restart);
+    clearTimeout(this.pause);
+    this.heard = '';
+    const { mic } = this;
+    this.mic = null;
+    if (!mic) return;
+    mic.onresult = mic.onerror = mic.onend = null;
+    try { mic.abort(); } catch { /* already closed */ }
+  }
+
+  private hearing(raw: string): void {
+    // Only what was said since this microphone session began can be in it.
+    const own = this.bargeIn ? this.recent.filter(r => r.until > this.micStarted).map(r => r.text).join(' ') : '';
+    const text = stripEcho(raw, own);
+    if (!text) return;
+    if (this.speaking) {
+      // One stray word may be a misheard echo; two, or a clear "stop", is a person.
+      if (words(text).length < 2 && !/^(stop|wait|claude|hey|no|okay|quiet)$/i.test(text)) return;
+      this.hush();
+      this.opt.onInterrupt();
+      this.report();
+    }
+    this.heard = text;
+    this.keepOpen();
+    this.opt.onHearing(text);
+    clearTimeout(this.pause);
+    // Our own pause detection: browsers disagree on when a result is final.
+    this.pause = window.setTimeout(() => this.flush(), PAUSE_MS);
+  }
+
+  private flush(): void {
+    clearTimeout(this.pause);
+    const text = this.heard;
+    this.heard = '';
+    if (!text) return;
+    if (this.mic) {
+      // Start over, or the next sentence would arrive glued to this one.
+      this.closeMic();
+      // Not on Android: an answer usually follows, and each opening beeps.
+      if (!isAndroid()) this.restart = window.setTimeout(() => { if (this.bargeIn || !this.speaking) this.openMic(); }, 300);
+    }
+    this.report();
+    this.opt.onHeard(text);
+  }
+
+  /** Call when the page is hidden or shown again. */
+  visibility(): void {
+    if (!this.on) return;
+    if (document.hidden) { this.hush(); this.closeMic(); }
+    else this.listen();
+    this.report();
+  }
+
+  private report(): void {
+    this.opt.onState(!this.on ? 'off' : this.speaking ? 'speaking' : this.mic ? 'listening' : 'idle');
+  }
+}
+
+/** The nicest English voice on the device; novelty voices are why "the first one" won't do. */
+function pickVoice(): SpeechSynthesisVoice | undefined {
+  const english = speechSynthesis.getVoices().filter(v => /^en\b/i.test(v.lang));
+  return english.find(v => /natural|neural|premium|enhanced|siri/i.test(v.name))
+    ?? english.find(v => /google us english|samantha|daniel/i.test(v.name))
+    ?? english.find(v => v.default);
+}

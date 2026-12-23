@@ -2,8 +2,9 @@ import { Chess, type Move, type PieceSymbol } from 'chess.js';
 import { homography, orderCorners, project, rotateCorners, type Corners, type Point } from './geometry';
 import { orient } from './vision';
 import { Tracker, type Status } from './tracker';
-import { askClaude, ClaudeError, toSan } from './claude';
+import { askClaude, chatWithClaude, ClaudeError, toSan, type Said } from './claude';
 import { Engine, workerPort } from './engine';
+import { isIOS, takeSentences, Voice } from './speech';
 import { judge, LEVELS, shortlist, type Level } from './opponent';
 
 type Step = 'intro' | 'corners' | 'check' | 'play';
@@ -39,6 +40,8 @@ const settings = {
   side: 'w' as 'w' | 'b' | 'none', // which pieces the person plays; none = two people
   level: 'easy' as Level,
   key: '',
+  voice: false,
+  barge: null as boolean | null, // interrupt by voice; null = whatever suits the device
 };
 const STORE = 'chess-camera';
 try { Object.assign(settings, JSON.parse(localStorage.getItem(STORE) ?? '{}')); } catch { /* start fresh */ }
@@ -308,7 +311,7 @@ let engine: Engine | null = null;
 /** Chosen moves by position, so putting a piece back and forth doesn't change the plan. */
 let answers = new Map<string, Answer>();
 let thinking: { fen: string; abort: AbortController } | null = null;
-let said: string[] = [];
+let talk: Said[] = [];
 let rejectedKey = ''; // don't keep knocking with a key that was turned down
 
 const versus = () => settings.side !== 'none';
@@ -343,9 +346,10 @@ function think(): void {
     if (abort.signal.aborted) return;
     thinking = null;
     answers.set(fen, a);
-    if (a.say) said.push(a.say);
+    if (a.say) talk.push({ who: 'you', text: a.say });
     navigator.vibrate?.([40, 60, 40]);
     refresh();
+    announce(`${instruct(a.move)} ${a.say}`);
   }).catch(() => {
     if (abort.signal.aborted) return;
     thinking = null;
@@ -371,7 +375,7 @@ async function choose(position: Chess, pgn: string, signal: AbortSignal): Promis
   if (signal.aborted) return plain;
   try {
     const reply = await askClaude(settings.key, {
-      chess, options, standing: after[0] ?? options[0], said,
+      chess, options, standing: after[0] ?? options[0], talk,
       lost: judge(before, after),
       better: before.length ? toSan(last!.before, before[0].moves.slice(0, 1))[0] : undefined,
     }, signal);
@@ -393,6 +397,153 @@ function instruct(m: Move): string {
   if (m.isQueensideCastle()) return `I castle: move my king to c${rank} first, then my rook from a${rank} to d${rank}.`;
   const taken = m.isEnPassant() ? `Take your pawn off ${m.to[0]}${rank}, then move` : m.captured ? `Take your ${NAMES[m.captured]} off ${m.to}, then move` : 'Move';
   return `${taken} my ${NAMES[m.piece]} from ${m.from} to ${m.to}${m.promotion ? ` and swap it for a ${NAMES[m.promotion]}` : ''}.`;
+}
+
+// ---------- voice ----------
+
+let lastSpoken = ''; // for "say that again"
+let lastWarning = ''; // so a problem on the board is said once, not at every glance
+let chatting: AbortController | null = null;
+let puzzled = false; // the camera sees a change it can't read
+
+const LABELS = { off: 'Turn voice on', idle: 'Tap to talk', listening: 'Listening…', speaking: 'Tap to interrupt' };
+
+const voice = new Voice({
+  onState: state => {
+    const b = $('talk-now');
+    b.dataset.state = state;
+    b.textContent = state === 'idle' && !voice.canListen ? 'Say that again' : LABELS[state];
+    $('voice-off').hidden = state === 'off';
+  },
+  onHearing: text => { $('heard').textContent = `“${text}”`; },
+  onHeard: heard,
+  onInterrupt: () => { chatting?.abort(); chatting = null; },
+  onProblem: notice,
+});
+if (settings.barge !== null) voice.bargeIn = settings.barge;
+$<HTMLInputElement>('barge').checked = voice.bargeIn;
+$<HTMLInputElement>('barge').onchange = e => {
+  settings.barge = voice.bargeIn = (e.target as HTMLInputElement).checked;
+  save();
+};
+// iPhones can't hear anything while they speak.
+$('barge-row').hidden = isIOS() || !voice.canListen;
+
+function voiceOn(): void {
+  settings.voice = true;
+  save();
+  const hello = !voice.canListen ? 'Voice is on. This browser can’t listen, but I’ll read my moves aloud.'
+    : settings.key ? 'Hi! I can hear you now.' : 'Voice is on. I’ll read my moves aloud.';
+  if (!voice.canListen) notice('This browser can’t listen. Use Chrome or Safari to talk to Claude.');
+  voice.enable(`${hello} ${tracker ? turnMessage() : ''}`);
+}
+
+$('talk-now').onclick = () => {
+  if (!voice.enabled) return voiceOn();
+  if (!voice.canListen && !voice.speaking) return voice.say(lastSpoken || turnMessage());
+  voice.tap();
+};
+$('say').onclick = () => { if (voice.speaking) voice.tap(); };
+$('voice-off').onclick = () => {
+  chatting?.abort();
+  chatting = null;
+  settings.voice = false;
+  save();
+  voice.disable();
+  $('heard').textContent = '';
+};
+document.addEventListener('visibilitychange', () => voice.visibility());
+
+/** Says something about the game out loud and remembers it for "say that again". */
+function announce(text: string): void {
+  lastSpoken = text;
+  voice.say(text);
+}
+
+/** Says a problem with the board once, until it changes. */
+function warn(key: string, text: string): void {
+  if (key === lastWarning) return;
+  lastWarning = key;
+  if (text) announce(text);
+}
+
+function heard(text: string): void {
+  if (step !== 'play' || !tracker) return;
+  $('heard').textContent = `You: ${text}`;
+  const t = text.toLowerCase().replace(/[^a-z ]/g, '').trim();
+  if (/^(stop|wait|quiet|be quiet|okay stop|stop talking)$/.test(t)) return voice.resume();
+  if (/^(repeat( that)?|(can you )?(please )?(say|repeat) (that|it)( again)?|say again|what did you say)( please)?$/.test(t)) {
+    return voice.say(lastSpoken || turnMessage());
+  }
+  if (!settings.key || settings.key === rejectedKey) {
+    if (/\b(undo|take (that|it) back|take back)\b/.test(t)) return undo();
+    return voice.say(settings.key ? 'Your Claude key isn’t working, so I can’t chat.' : 'I can only chat with a Claude key. You can add one at the bottom of the page.');
+  }
+  chat(text);
+}
+
+async function chat(text: string): Promise<void> {
+  chatting?.abort();
+  const { signal } = (chatting = new AbortController());
+  const { chess } = tracker!;
+  const fen = chess.fen();
+  let written = '', unsaid = '';
+  const speak = (part: string) => { if (!signal.aborted) voice.say(part); };
+  // What was said stays in the conversation even if the answer is cut short.
+  const earlier = [...talk];
+  talk.push({ who: 'player', text });
+  try {
+    engine ??= new Engine(workerPort());
+    const last = chess.history({ verbose: true }).at(-1);
+    const [lines, before] = await Promise.all([
+      chess.isGameOver() ? [] : engine.analyse(fen, JUDGE_DEPTH, 3),
+      last ? engine.analyse(last.before, JUDGE_DEPTH, 1) : [],
+    ]);
+    if (signal.aborted) return;
+    const copy = new Chess();
+    copy.loadPgn(chess.pgn());
+    const action = await chatWithClaude(settings.key, {
+      chess: copy, lines, puzzled, text, talk: earlier, pending: answer()?.move,
+      side: versus() ? (settings.side === 'w' ? 'b' : 'w') : undefined,
+      lost: judge(before, lines),
+      better: before.length ? toSan(last!.before, before[0].moves.slice(0, 1))[0] : undefined,
+    }, delta => {
+      if (signal.aborted) return;
+      written += delta;
+      $('say').textContent = written;
+      const { ready, rest } = takeSentences(unsaid + delta);
+      unsaid = rest;
+      ready.forEach(speak);
+    }, signal);
+    if (signal.aborted) return;
+    speak(unsaid);
+    if (written) lastSpoken = written;
+    notice('');
+    // The board may have moved on while Claude was thinking.
+    if (!action || tracker?.chess.fen() !== fen) return;
+    if (action.kind === 'stay_quiet') {
+      talk.pop();
+      $('heard').textContent = '';
+      voice.resume();
+    } else if (action.kind === 'take_back') undo();
+    else if (answer() && answer()!.move.lan !== action.move.lan) announce(instruct(answer()!.move));
+    else if (puzzled) {
+      tracker.play(action.move);
+      puzzled = false;
+      refresh();
+      if (!computersTurn()) announce(`Got it, ${describe(action.move)}.`);
+    } else announce('I don’t see that on the board yet. Make the move and take your hand away.');
+  } catch (e) {
+    if (signal.aborted) return;
+    if (!(e instanceof ClaudeError)) console.error(e);
+    else if (e.keyProblem) rejectedKey = settings.key;
+    const message = e instanceof ClaudeError ? e.message : 'Claude couldn’t answer.';
+    notice(message);
+    speak(message);
+  } finally {
+    if (written) talk.push({ who: 'you', text: signal.aborted ? `${written} (they cut you off)` : written });
+    if (chatting?.signal === signal) chatting = null;
+  }
 }
 
 // ---------- game ----------
@@ -509,11 +660,16 @@ function say(message: string): void {
 }
 
 function show(s: Status): void {
+  puzzled = s.kind === 'partial' || s.kind === 'unsure' || s.kind === 'different';
+  if (s.kind === 'ready') lastWarning = '';
   switch (s.kind) {
     case 'move':
       navigator.vibrate?.(40);
       holdUntil = 0;
-      return refresh();
+      lastWarning = '';
+      refresh();
+      if (tracker!.chess.isGameOver()) announce(turnMessage());
+      return;
     case 'takeback':
       refresh();
       say(`${s.move.san} was taken back. ${turnMessage()}`);
@@ -521,13 +677,16 @@ function show(s: Status): void {
     case 'different': {
       const { from, to } = answer()!.move;
       statusLine.textContent = `That looks like ${s.move.from} – ${s.move.to}. I wanted ${from} – ${to}: put it back and move that piece.`;
+      warn(s.move.lan, statusLine.textContent);
       return;
     }
     case 'unsure':
       statusLine.textContent = 'Not sure what I saw. Which move was it?';
+      warn('unsure', statusLine.textContent);
       return offer(s.options);
     case 'promotion':
       statusLine.textContent = 'What did the pawn become?';
+      warn('promotion', statusLine.textContent);
       return offer(s.options, m => NAMES[m.promotion!]);
     case 'partial':
       offer([]);
@@ -562,7 +721,7 @@ $('confirm').onclick = () => {
     else {
       tracker = new Tracker(corners!, work.width, work.height);
       answers = new Map();
-      said = [];
+      talk = [];
     }
     fresh = false;
   } catch {
@@ -571,8 +730,10 @@ $('confirm').onclick = () => {
   }
   go('play', '');
   refresh();
+  // This tap is what lets the phone make sound, so voice comes back on by itself.
+  if (settings.voice && !voice.enabled) voiceOn();
 };
-$('undo').onclick = () => {
+function undo(): void {
   // Against the computer, go back to the player's own turn.
   const count = versus() && tracker!.chess.turn() === settings.side ? 2 : 1;
   const back: string[] = [];
@@ -584,7 +745,10 @@ $('undo').onclick = () => {
   $('say').textContent = '';
   refresh();
   statusLine.textContent = `Undone. Put the pieces back: ${back.join(', then ')}.`;
-};
+  voice.hush();
+  announce(statusLine.textContent);
+}
+$('undo').onclick = undo;
 $('fix').onclick = () => {
   const f = $('fixer');
   f.hidden = !f.hidden;
@@ -615,6 +779,11 @@ $('new').onclick = () => {
   corners = [[0, 0], [8, 0], [8, 8], [0, 8]].map(([x, y]) => project(h, x, y)) as Corners;
   thinking?.abort.abort();
   thinking = null;
+  chatting?.abort();
+  chatting = null;
+  voice.hush();
+  puzzled = false;
+  lastSpoken = lastWarning = $('heard').textContent = '';
   tracker = null;
   fresh = true;
   moveLine.replaceChildren();

@@ -19,6 +19,7 @@
     <section id="panel">
       <p id="status" role="status">Set up the pieces for a new game and put your phone on a stand, looking down at the board.</p>
       <p id="move" aria-live="assertive"></p>
+      <p id="heard"></p>
       <blockquote id="say" aria-live="polite"></blockquote>
       <p id="notice" role="alert"></p>
 
@@ -50,6 +51,10 @@
         <button id="rotate">Turn labels</button>
         <button id="redo">Tap again</button>
       </div>
+      <div class="row voice" data-for="play">
+        <button id="talk-now" class="main">Turn voice on</button>
+        <button id="voice-off" hidden>Voice off</button>
+      </div>
       <div class="row" data-for="play">
         <button id="undo">Undo</button>
         <button id="fix" aria-expanded="false" aria-controls="fixer">Wrong move?</button>
@@ -73,12 +78,14 @@
 
       <details id="talk">
         <summary>Claude’s comments: <span id="talk-state">off</span></summary>
-        <p>With a Claude API key, Claude chooses its own moves and talks about the game. Without one, the chess engine plays and stays quiet.</p>
+        <p>With a Claude API key, Claude chooses its own moves, talks about the game and answers when you speak. Without one, the chess engine plays, and voice only reads its moves aloud.</p>
         <label>API key
           <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…">
         </label>
         <p>Get one at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">platform.claude.com</a>. Each move costs a little, so set a spending limit there. The key is kept on this phone and sent only to Anthropic.</p>
         <button id="forget" type="button">Forget key</button>
+        <label class="check" id="barge-row"><input id="barge" type="checkbox"> <span>Keep listening while Claude talks, so I can interrupt by voice. Works best with headphones.</span></label>
+        <p>Your browser turns speech into text, which can mean sending the sound to Google or Apple. Only the text goes to Claude.</p>
       </details>
     </section>
   </main>

@@ -1,7 +1,8 @@
 # Chess camera
 
 Play chess against Claude on a real board. Your phone's camera reads your moves,
-and the page tells you which piece to move for Claude.
+and the page tells you which piece to move for Claude. With voice on, it tells
+you out loud and you can talk back.
 
 ## Open it
 
@@ -42,6 +43,7 @@ best explains what changed.
 | `src/engine.ts` | Talks to the chess engine, which runs on the phone |
 | `src/opponent.ts` | Easy, medium, hard: which of the engine's moves are allowed |
 | `src/claude.ts` | Lets Claude pick one of those moves and comment on the game |
+| `src/speech.ts` | Talks and listens with the browser's own speech tools |
 | `src/main.ts` | Camera, corner tapping and the page itself |
 | `test/sim.ts` | Draws a fake 3D board, so tests can play whole games |
 
@@ -56,6 +58,20 @@ Without a key, the chess engine plays by itself and stays quiet. With a
 "Claude's comments", Claude chooses from the engine's shortlist and talks about
 the game. The key is kept in that browser's storage and sent only to Anthropic.
 Give it its own spending limit, and use Forget key on a shared phone.
+
+## Voice
+
+Tap **Turn voice on** during a game. Claude's moves are read aloud, and with a key
+you can talk: ask why it moved there, ask for a hint, say "take that back", or
+just chat. Tap the button to cut Claude off.
+
+- Use Safari on iPhone and Chrome on Android, in a normal tab.
+- The microphone opens when Claude stops talking. On Android it closes again after
+  about 12 quiet seconds, because Android beeps each time it opens; tap to talk.
+- Listening while Claude talks is off on Android by default (see "Claude's
+  comments") and not possible on iPhone.
+- The browser turns speech into text, which can mean sending the sound to Google
+  or Apple. Claude only gets the text.
 
 ## Licences
 

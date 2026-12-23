@@ -52,9 +52,10 @@ test('spots a blunder and tells Claude about it', async () => {
   const after = await engine.analyse(chess.fen(), 10, 4);
   const lost = judge(before, after);
   expect(lost).toBeGreaterThan(500);
-  const text = describeTurn({ chess, options: shortlist(after, 'hard'), standing: after[0], lost, better: 'Bc4', said: ['Hello!'] });
+  const text = describeTurn({ chess, options: shortlist(after, 'hard'), standing: after[0], lost, better: 'Bc4', talk: [{ who: 'player', text: 'watch this' }] });
   expect(text).toContain('Qxe5+, gave away about');
   expect(text).toContain('Bc4 was better');
   expect(text).toContain('- Nxe5');
+  expect(text).toContain('Them: watch this');
   expect(text).toContain('1. e4 e5 2. Qh5 Nc6 3. Qxe5+');
 });
