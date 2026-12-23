@@ -15,7 +15,7 @@ export interface Line {
 }
 
 export function workerPort(): Port {
-  const base = new URL(`${import.meta.env.BASE_URL}engine/`, location.href);
+  const base = new URL(`${import.meta.env.BASE_URL}engine/`, document.baseURI);
   const worker = new Worker(new URL('stockfish.js', base));
   let listener: (line: string) => void = () => {};
   worker.onmessage = e => String(e.data).split('\n').forEach(l => listener(l));

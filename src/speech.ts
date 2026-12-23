@@ -54,7 +54,14 @@ interface Recognition {
   abort(): void;
 }
 
+/** Something better than the browser's own voice, when the page has it. */
+export interface Speaker { speak(text: string): Promise<unknown>; stop(): void }
+
 export interface VoiceOptions {
+  /** Asked before each sentence; undefined means use the browser's voice. */
+  speaker?(): Speaker | undefined;
+  /** What to tell the player when the microphone isn't allowed. */
+  blocked?: string;
   onState(state: VoiceState): void;
   /** Words as they come in, to show that something is being heard. */
   onHearing(text: string): void;
@@ -91,7 +98,7 @@ export class Voice {
 
   private on = false;
   private queue: string[] = [];
-  private utterance: SpeechSynthesisUtterance | null = null; // kept, or some browsers drop it mid-sentence
+  private utterance: { onend: unknown; onerror: unknown } | null = null; // kept, or some browsers drop it mid-sentence
   private watchdog = 0;
   private recent: { text: string; until: number }[] = [];
   private mic: Recognition | null = null;
@@ -141,8 +148,7 @@ export class Voice {
     if (this.utterance) {
       this.utterance.onend = this.utterance.onerror = null;
       this.utterance = null;
-      speechSynthesis.cancel();
-      this.cancelled = Date.now();
+      this.silence();
     }
   }
 
@@ -162,10 +168,18 @@ export class Voice {
     if (this.on && !this.speaking && !this.mic) this.listen();
   }
 
+  private silence(): void {
+    this.opt.speaker?.()?.stop();
+    speechSynthesis.cancel();
+    this.cancelled = Date.now();
+  }
+
   private next(): void {
     // Never talk over the player; flush() continues once they are done.
     if (this.playerTalking) { this.utterance = null; return; }
-    const text = this.queue.shift();
+    const speaker = this.opt.speaker?.();
+    // A good speaker sounds better with the whole text in one go.
+    const text = speaker ? this.queue.splice(0).join(' ') : this.queue.shift();
     if (!text) {
       this.utterance = null;
       // A fresh recogniser every time: iPhones go deaf after playing sound.
@@ -204,11 +218,15 @@ export class Voice {
     this.report();
     // Browsers can lose an utterance that starts right after a cancel.
     const wait = Math.max(0, 150 - (Date.now() - this.cancelled));
-    const start = () => { if (this.utterance === u) speechSynthesis.speak(u); };
+    const start = () => {
+      if (this.utterance !== u) return;
+      if (speaker) speaker.speak(text).then(done, () => { if (this.utterance === u) speechSynthesis.speak(u); });
+      else speechSynthesis.speak(u);
+    };
     if (wait) setTimeout(start, wait);
     else start();
     // ...and sometimes never say that they finished.
-    this.watchdog = window.setTimeout(() => { speechSynthesis.cancel(); this.cancelled = Date.now(); done(); }, length + wait);
+    this.watchdog = window.setTimeout(() => { this.silence(); done(); }, length + wait + (speaker ? 12_000 : 0));
   }
 
   private keepOpen(): void { this.openUntil = isAndroid() ? Date.now() + ANDROID_WINDOW_MS : Infinity; }
@@ -234,7 +252,7 @@ export class Voice {
     mic.onerror = e => {
       if (this.mic !== mic) return;
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        this.stopListening('The microphone is blocked. Allow it for this page in your browser settings. I’ll keep talking.');
+        this.stopListening(this.opt.blocked ?? 'The microphone is blocked. Allow it for this page in your browser settings. I’ll keep talking.');
       } else if (e.error === 'audio-capture') this.stopListening('No microphone found. I’ll keep talking.');
       else if (e.error === 'network') this.stopListening('Speech recognition needs an internet connection. Tap Talk to try again.');
     };

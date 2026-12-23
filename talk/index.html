@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess by voice</title>
+<meta name="claude:search" content="Play chess against Claude by talking. Say a move such as knight f3 and Claude answers out loud with its own move. A blue board shows the position; you can also tap pieces, type, or point the camera at a real board or a screen to show what was played. Voice chess, talking chess partner.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <h1>Chess by voice</h1>
+  <button id="settings" aria-expanded="false" aria-controls="panel">You’re White, easy</button>
+</header>
+<section id="panel" hidden>
+  <div class="choice" role="group" aria-label="New game as"><button data-new="w">New game as White</button><button data-new="b">New game as Black</button></div>
+  <div class="choice" role="group" aria-label="Level"><button data-level="easy">Easy</button><button data-level="medium">Medium</button><button data-level="hard">Hard</button></div>
+  <p>You can also just say it: “new game, I want black”, “play harder”, “take that back”.</p>
+</section>
+<main>
+  <div id="board" role="grid" aria-label="Chess board"></div>
+  <section id="talk">
+    <p id="status" role="status">You’re White. Tap the microphone and say your first move.</p>
+    <p id="say" aria-live="polite">Say it like “e4” or “knight f3”.</p>
+    <p id="heard"></p>
+    <div id="choices"></div>
+    <p id="notice" role="alert"></p>
+    <div id="controls">
+      <button id="look"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.6-2.4h6.8L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.2" r="3.4"/></svg>Show board</button>
+      <button id="mic" data-state="off"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg><span id="mic-label">Start talking</span></button>
+      <button id="undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></svg>Undo</button>
+    </div>
+    <form id="type"><input id="text" autocomplete="off" autocapitalize="off" enterkeyhint="send" placeholder="Or type: a move, or anything" aria-label="Type a move or a message"><button>Send</button></form>
+  </section>
+</main>
+<div id="camera" hidden>
+  <video id="video" playsinline muted autoplay></video>
+  <p id="camera-text">Point at the whole board. I’ll take the picture myself.</p>
+  <div><button id="snap">Take it now</button><button id="close">Cancel</button></div>
+</div>
+<input id="photo" type="file" accept="image/*" hidden>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>

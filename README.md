@@ -1,5 +1,15 @@
 # Chess camera
 
+There are two versions:
+
+- **Chess by voice** (`talk/`): say your move, hear Claude's. Showing the board to
+  the camera is optional: any angle, no corners to set. It runs as a page inside
+  Claude, on the player's own Claude account, so there is no API key. Build it with
+  `npm run build:talk` and publish `dist-talk` as a Claude artifact that may use
+  `sample` (with images), `tts`, `speech` and `camera`.
+- **The camera version** (everything below): the phone sits on a stand and follows
+  a real board move by move.
+
 Play chess against Claude on a real board. Your phone's camera reads your moves,
 and the page tells you which piece to move for Claude. With voice on, it tells
 you out loud and you can talk back.
@@ -44,6 +54,8 @@ best explains what changed.
 | `src/opponent.ts` | Easy, medium, hard: which of the engine's moves are allowed |
 | `src/claude.ts` | Lets Claude pick one of those moves and comment on the game |
 | `src/speech.ts` | Talks and listens with the browser's own speech tools |
+| `src/spoken.ts` | Understands spoken moves and orders |
+| `src/look.ts` | Matches a photo of a board with the game |
 | `src/main.ts` | Camera, corner tapping and the page itself |
 | `test/sim.ts` | Draws a fake 3D board, so tests can play whole games |
 
