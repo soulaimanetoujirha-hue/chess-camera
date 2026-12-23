@@ -1,5 +1,6 @@
 import { Chess, type Move, type PieceSymbol } from 'chess.js';
 import { homography, orderCorners, project, rotateCorners, type Corners, type Point } from './geometry';
+import { drawPiece } from './pieces';
 import { orient } from './vision';
 import { Tracker, type Status } from './tracker';
 import { askClaude, chatWithClaude, ClaudeError, toSan, type Said } from './claude';
@@ -18,7 +19,6 @@ const moveLine = $('move');
 const choices = $('choices');
 
 const NAMES: Record<PieceSymbol, string> = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
-const GLYPHS: Record<PieceSymbol, string> = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
 
 /** Frames are analysed at this size (long side) - plenty for the board, light on the phone. */
 const FRAME_SIZE = 640;
@@ -604,8 +604,7 @@ function refresh(): void {
     if ((r + f) % 2) cell.classList.add('d');
     if (name === last?.from || name === last?.to) cell.classList.add('last');
     if (piece) {
-      cell.classList.add(piece.color);
-      cell.textContent = `${GLYPHS[piece.type]}\uFE0E`;
+      cell.append(drawPiece(piece.type, piece.color));
     }
     return cell;
   }));

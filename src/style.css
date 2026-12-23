@@ -87,8 +87,9 @@ body[data-playing] #game { display: grid; grid-template-columns: minmax(0, 3fr) 
 #board span { display: grid; place-items: center; background: var(--light); font-size: min(6.4vw, 38px); line-height: 1; aspect-ratio: 1; }
 #board span.d { background: var(--dark); }
 #board span.last { box-shadow: inset 0 0 0 3px var(--mark); }
-#board .w { color: #fff; -webkit-text-stroke: 1px #12241b; }
-#board .b { color: #12241b; }
+.piece { width: 86%; height: 86%; position: relative; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.piece.w { fill: #fffdf5; stroke: #14233d; } .piece.b { fill: #14181f; stroke: #f4f7ff; stroke-width: 1.3; }
+.piece .line { fill: none; } .piece .dot { stroke: none; } .piece.w .dot { fill: #14233d; } .piece.b .dot { fill: #f4f7ff; }
 #moves { margin: 0; padding-left: 2.2em; max-height: 58vw; overflow-y: auto; font-variant-numeric: tabular-nums; }
 #moves::marker, #moves li::marker { color: var(--soft); }
 #moves li span { display: inline-block; width: 45%; }

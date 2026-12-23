@@ -5,11 +5,11 @@ import { compare, gameFrom, toReading, type Reading } from '../src/look';
 import { judge, LEVELS, shortlist, type Level } from '../src/opponent';
 import { takeSentences, Voice } from '../src/speech';
 import { openEars } from './listen';
+import { drawPiece } from '../src/pieces';
 import { parseCommand, parseSpokenMove, soundsLikeMove, type Command } from '../src/spoken';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const NAMES: Record<PieceSymbol, string> = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
-const GLYPHS: Record<PieceSymbol, string> = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
 
 // ---------- state, kept in this browser so a reload doesn't lose the game ----------
 
@@ -493,16 +493,17 @@ function render(): void {
     b.setAttribute('aria-label', piece ? `${name}, ${piece.color === 'w' ? 'white' : 'black'} ${NAMES[piece.type]}` : name);
     b.className = [(r + f) % 2 ? 'd' : '', name === last?.from || name === last?.to ? 'last' : '', name === picked ? 'pick' : '', targets.includes(name) ? 'can' : ''].join(' ');
     if (piece) {
-      const i = document.createElement('i');
-      i.className = piece.color;
-      i.textContent = `${GLYPHS[piece.type]}\uFE0E`;
-      b.append(i);
+      b.append(drawPiece(piece.type, piece.color));
     }
-    if (side === 'w' ? r === 7 || f === 0 : r === 0 || f === 7) {
-      const s = document.createElement('small');
-      s.textContent = name;
-      b.append(s);
-    }
+    // Ranks down the left edge, files along the bottom, as on a printed board.
+    const label = (cls: string, text: string) => {
+      const l = document.createElement('small');
+      l.className = cls;
+      l.textContent = text;
+      b.append(l);
+    };
+    if (f === (side === 'w' ? 0 : 7)) label('rank', name[1]);
+    if (r === (side === 'w' ? 7 : 0)) label('file', name[0]);
     return b;
   }));
   $('board').replaceChildren(...(side === 'b' ? cells.reverse() : cells));

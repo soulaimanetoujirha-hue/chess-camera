@@ -14,7 +14,7 @@ interface Strength {
 
 export const LEVELS: Record<Level, Strength> = {
   easy: { depth: 2, count: 16, window: 600, looseness: 180 },
-  medium: { depth: 8, count: 6, window: 110, looseness: 40 },
+  medium: { depth: 5, count: 12, window: 300, looseness: 90 },
   hard: { depth: 14, count: 4, window: 30, looseness: 10 },
 };
 

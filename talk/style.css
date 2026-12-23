@@ -20,15 +20,15 @@ header button { border-color: #ffffff66; font-size: 15px; }
 
 main { display: grid; }
 #board { background: var(--blue); padding: 0 max(0px, calc(50vw - 26vh)) 14px; display: grid; grid-template-columns: repeat(8, 1fr); }
-#board button { all: unset; box-sizing: border-box; cursor: pointer; aspect-ratio: 1; position: relative; display: grid; place-items: center; background: var(--light); font-size: min(10.2vw, 5.4vh); line-height: 1; user-select: none; -webkit-user-select: none; }
+#board button { all: unset; box-sizing: border-box; cursor: pointer; aspect-ratio: 1; position: relative; display: grid; place-items: center; background: var(--light); user-select: none; -webkit-user-select: none; }
 #board button.d { background: var(--dark); }
 #board button.last::before { content: ''; position: absolute; inset: 0; background: var(--mark); opacity: .55; }
 #board button.pick { box-shadow: inset 0 0 0 4px var(--hot); }
 #board button.can::after { content: ''; position: absolute; width: 26%; height: 26%; border-radius: 50%; background: var(--hot); opacity: .8; }
 #board button:focus-visible { box-shadow: inset 0 0 0 4px var(--mark); }
-#board i { font-style: normal; position: relative; }
-#board .w { color: #fff; -webkit-text-stroke: 1.2px #14233d; } #board .b { color: #14233d; }
-#board small { position: absolute; left: 3px; bottom: 1px; font-size: 10px; color: #14233d; opacity: .75; }
+#board small { position: absolute; font-size: 12px; font-weight: 700; line-height: 1; color: #14233d; }
+#board .d small { color: #fff; }
+#board .rank { left: 3px; top: 3px; } #board .file { right: 3px; bottom: 3px; }
 
 #talk { padding: 14px 16px 24px; display: grid; gap: 10px; max-width: 620px; width: 100%; margin: auto; text-align: center; }
 #status { color: var(--soft); }
@@ -58,6 +58,9 @@ main { display: grid; }
 @media (min-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); min-height: calc(100vh - 60px); }
   #board { padding: 24px max(24px, calc((100% - (100vh - 130px)) / 2)); align-content: center; }
-  #board button { font-size: min(5.4vw, 8.4vh); }
   #talk { align-content: center; }
 }
+
+.piece { width: 86%; height: 86%; position: relative; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.piece.w { fill: #fffdf5; stroke: #14233d; } .piece.b { fill: #14181f; stroke: #f4f7ff; stroke-width: 1.3; }
+.piece .line { fill: none; } .piece .dot { stroke: none; } .piece.w .dot { fill: #14233d; } .piece.b .dot { fill: #f4f7ff; }
